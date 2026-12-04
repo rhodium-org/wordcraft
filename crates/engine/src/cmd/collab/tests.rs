@@ -28,7 +28,7 @@ fn ship(from: &mut Session, to: &mut Session) -> usize {
     let out = run(from, "collab.pull", json!({}));
     let mut ops: Vec<Value> = HELD.with(|h| std::mem::take(&mut *h.borrow_mut()));
     ops.extend(out["ops"].as_array().cloned().unwrap_or_default());
-    run(to, "collab.apply", json!({"ops": ops}));
+    run(to, "collab.apply", json!({"ops": ops, "order": out["order"]}));
     ops.len()
 }
 
@@ -194,4 +194,50 @@ fn ids_after(s: &mut Session) -> Vec<String> {
 
 thread_local! {
     static HELD: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[test]
+fn undo_past_paragraphs_someone_wrote_between_leaves_theirs_in_place() {
+    let (mut a, mut b) = pair(&["Alpha", "Omega"]);
+    caret(&mut a, 0, 5);
+    run(&mut a, "text.newParagraph", json!({}));
+    run(&mut a, "text.insert", json!({"text": "A1"}));
+    run(&mut a, "text.newParagraph", json!({}));
+    run(&mut a, "text.insert", json!({"text": "A2"}));
+    ship(&mut a, &mut b);
+    caret(&mut b, 1, 2);
+    run(&mut b, "text.newParagraph", json!({}));
+    run(&mut b, "text.insert", json!({"text": "B1"}));
+    ship(&mut b, &mut a);
+    assert_eq!(texts(&a), ["Alpha", "A1", "B1", "A2", "Omega"]);
+    let mut undone = 0;
+    while texts(&a).len() > 3 {
+        run(&mut a, "edit.undo", json!({}));
+        undone += 1;
+    }
+    assert_eq!(texts(&a), ["Alpha", "B1", "Omega"], "A's paragraphs are gone and B's is where it was");
+    ship(&mut a, &mut b);
+    assert_eq!(texts(&b), texts(&a));
+    assert_eq!(ids(&mut a), ids(&mut b));
+    for _ in 0..undone {
+        run(&mut a, "edit.redo", json!({}));
+    }
+    ship(&mut a, &mut b);
+    assert_eq!(texts(&a), ["Alpha", "A1", "B1", "A2", "Omega"], "redo brings A's back around B's");
+    assert_eq!(texts(&b), texts(&a));
+    assert_eq!(ids(&mut a), ids(&mut b));
+}
+
+#[test]
+fn typing_before_someone_changed_the_paragraph_cannot_be_undone() {
+    // Recorded as it is, not as wanted: their version of the paragraph goes into every undo step.
+    let (mut a, mut b) = pair(&["Alpha"]);
+    caret(&mut a, 0, 5);
+    run(&mut a, "text.insert", json!({"text": " mine"}));
+    ship(&mut a, &mut b);
+    caret(&mut b, 0, 0);
+    run(&mut b, "text.insert", json!({"text": "Theirs "}));
+    ship(&mut b, &mut a);
+    run(&mut a, "edit.undo", json!({}));
+    assert_eq!(texts(&a), ["Theirs Alpha mine"], "A's ` mine` stays: the step now holds B's version");
 }

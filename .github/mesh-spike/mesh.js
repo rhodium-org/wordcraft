@@ -91,7 +91,7 @@ window.startMesh = (site, first, channelName = 'mesh-spike') => {
       if (changed.has(e.id)) ops.push({ op: 'insert', id: e.id, after: i > 0 ? order[i - 1].id : null, before: order[i + 1]?.id, block: e.block });
     });
     const t0 = performance.now();
-    await run('collab.apply', { ops });
+    await run('collab.apply', { ops, order: order.map((e) => e.id) });
     stats.applyMs.push(Math.round(performance.now() - t0));
     stats.applied += ops.length;
   };

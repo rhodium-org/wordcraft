@@ -169,13 +169,21 @@ struct Remote {
     insert: bool,
 }
 
-fn put(state: &State, body: &mut Blocks, r: &Remote) {
+fn put(state: &State, body: &mut Blocks, r: &Remote, order: Option<&[String]>) {
     let at = state.index(body, &r.id);
     match (&r.block, at) {
         (Some(b), Some(i)) => {
             if let Some(slot) = body.get_mut(i) {
                 *slot = b.clone();
             }
+        }
+        (Some(b), None) if r.insert && order.is_some_and(|o| o.contains(&r.id)) => {
+            // After the nearest block before it, in everyone's order, that this body has: a body
+            // from an older undo step, which lacks its neighbours, still gets it in its place.
+            let order = order.unwrap_or(&[]);
+            let at = order.iter().position(|id| *id == r.id).unwrap_or(0);
+            let i = order.get(..at).unwrap_or(&[]).iter().rev().find_map(|id| state.index(body, id)).map_or(0, |i| i + 1);
+            body.insert(i.min(body.len()), b.clone());
         }
         (Some(b), None) if r.insert => {
             let after = r.after.as_deref().and_then(|a| state.index(body, a)).map(|i| i + 1);
@@ -260,6 +268,8 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
         };
         remote.push(Remote { id, after: text("after"), before: text("before"), block, insert: kind == "insert" });
     }
+    let order: Option<Vec<String>> = v.get("order").and_then(|o| serde_json::from_value(o.clone()).ok());
+    let order = order.as_deref();
     let mut body = s.doc.body.clone();
     let mut sel = s.sel.clone();
     let moved = with_state(s, |state| {
@@ -277,7 +287,7 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
         let anchor = hold(state, &body, &sel.anchor);
         let focus = hold(state, &body, &sel.focus);
         for r in &remote {
-            put(state, &mut body, r);
+            put(state, &mut body, r, order);
         }
         let a = find(state, &body, &mut sel.anchor, anchor);
         let f = find(state, &body, &mut sel.focus, focus);
@@ -288,7 +298,7 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
             let anchor = hold(state, &doc.body, &sel.anchor);
             let focus = hold(state, &doc.body, &sel.focus);
             for r in &remote {
-                put(state, &mut doc.body, r);
+                put(state, &mut doc.body, r, order);
             }
             find(state, &doc.body, &mut sel.anchor, anchor);
             find(state, &doc.body, &mut sel.focus, focus);
@@ -333,7 +343,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .pure(),
         // Not `pure` in truth: it changes the document, but takes no undo step of its own.
         CommandSpec::new("collab.apply", "Shared Editing: Their Changes", "Host", apply_cmd)
-            .params(r#"{"ops": [{op: "set"|"insert"|"delete", id, after?: id, before?: id, block?}]} → {applied}"#)
+            .params(r#"{"ops": [{op: "set"|"insert"|"delete", id, after?: id, before?: id, block?}], "order"?: [id] (every block in everyone's order; places an insert where its neighbours are missing)} → {applied}"#)
             .pure(),
     ]
 }

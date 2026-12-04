@@ -38,14 +38,14 @@ const check = (name, ok, evidence) => {
 };
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-async function tab(site, first) {
+async function tab(site, first, template = 'blank', channel = 'mesh-spike') {
   const page = await browser.newPage();
   await page.setViewport({ width: 1100, height: 800 });
   page.on('pageerror', (e) => console.log(`[${site}] page error: ${e.message}`));
   await page.goto(`http://127.0.0.1:${server.address().port}/host.html`);
   await page.waitForFunction(() => window.__ready === true && typeof window.wordcraft === 'object', { timeout: 300_000 });
-  await page.evaluate(async () => { await window.wordcraft.execute('file.new'); await window.wordcraft.execute('ui.backstage', { value: false }); });
-  await page.evaluate(async (site, first) => { window.mesh = window.startMesh(site, first); await window.mesh.ready; }, site, first);
+  await page.evaluate(async (template) => { await window.wordcraft.execute('file.new', { template }); await window.wordcraft.execute('ui.backstage', { value: false }); }, template);
+  await page.evaluate(async (site, first, channel) => { window.mesh = window.startMesh(site, first, channel); await window.mesh.ready; }, site, first, channel);
   return page;
 }
 const run = (page, id, params = {}) => page.evaluate((id, params) => window.wordcraft.execute(id, params), id, params);
@@ -135,6 +135,20 @@ try {
   const orders = await Promise.all([a, b].map((p) => p.evaluate(async () => ({ host: window.mesh.order(), engine: (await window.wordcraft.execute('collab.pull', {})).order }))));
   check('block ids agree between the tabs and with the engine', JSON.stringify(orders[0].host) === JSON.stringify(orders[1].host) && orders.every((o) => JSON.stringify(o.host) === JSON.stringify(o.engine)), orders);
   await a.screenshot({ path: join(OUT, 'tab-a.png') });
+
+  // A document with more than plain paragraphs: the sample, with headings, lists, a table, a quote and a header.
+  const c = await tab('c', true, 'sample', 'mesh-sample');
+  const d = await tab('d', false, 'blank', 'mesh-sample');
+  const whole = (page) => page.evaluate(async () => { const x = await window.wordcraft.docInspect({ text: true }); return { blocks: x.blocks, parts: x.parts, pages: x.pages, words: x.words, sections: x.sections }; });
+  let wc, wd;
+  for (let i = 0; i < 100; i++) { [wc, wd] = await Promise.all([whole(c), whole(d)]); if (wc.blocks.length === wd.blocks.length) break; await sleep(200); }
+  const differing = wc.blocks.map((x, i) => (JSON.stringify(x) === JSON.stringify(wd.blocks[i]) ? null : i)).filter((i) => i !== null);
+  check('a joiner of the sample document has the same body blocks, styles and lists by name', differing.length === 0 && wc.blocks.length === wd.blocks.length, { blocks: [wc.blocks.length, wd.blocks.length], differing: differing.slice(0, 10), first: differing.length ? [wc.blocks[differing[0]], wd.blocks[differing[0]]] : undefined });
+  check('and the same pages, headers and footers, and sections', wc.pages === wd.pages && JSON.stringify(wc.parts) === JSON.stringify(wd.parts) && JSON.stringify(wc.sections) === JSON.stringify(wd.sections), { pages: [wc.pages, wd.pages], parts: [wc.parts.length, wd.parts.length], partsC: wc.parts.map((p) => p.kind), partsD: wd.parts.map((p) => p.kind) });
+  await c.bringToFront();
+  await c.screenshot({ path: join(OUT, 'sample-owner.png') });
+  await d.bringToFront();
+  await d.screenshot({ path: join(OUT, 'sample-joiner.png') });
   await b.screenshot({ path: join(OUT, 'tab-b.png') });
 } catch (error) {
   check('the run finished', false, { error: String(error?.stack ?? error) });
