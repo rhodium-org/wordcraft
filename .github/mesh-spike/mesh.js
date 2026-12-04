@@ -7,6 +7,8 @@
 // version made from all the newest ones, adopted by a vote, brings it back to one.
 // `first`: this tab starts the document; otherwise it is given it (the room says which, in the real thing).
 window.startMesh = (site, first, channelName = 'mesh-spike') => {
+  /** How long every diverged paragraph must be left alone before a reviewer is asked. */
+  const IDLE = window.__meshIdle ?? 10_000;
   const D = '0123456789abcdefghijklmnopqrstuvwxyz';
   /** A key strictly between a and b (b null: no upper bound), with a random tail so two people's keys differ. */
   const between = (a, b) => {
@@ -35,9 +37,12 @@ window.startMesh = (site, first, channelName = 'mesh-spike') => {
   let count = 0;
   let joined = false;
 
+  /** block id → when a version of it last arrived here */
+  const touched = new Map();
   const add = (v) => {
     if (versions.has(v.vid)) return false;
     versions.set(v.vid, v);
+    touched.set(v.id, Date.now());
     of.set(v.id, [...(of.get(v.id) ?? []), v.vid]);
     return true;
   };
@@ -73,7 +78,7 @@ window.startMesh = (site, first, channelName = 'mesh-spike') => {
         if (high !== null && !(low < high)) { stats.errors.push(`order of ${op.id}`); high = null; }
         pos = between(low, high);
       }
-      const v = { vid: `${site}:${++count}`, id: op.id, site, bases: before ? [before] : heads(op.id).map((h) => h.vid), pos, block: op.op === 'delete' ? null : op.block };
+      const v = { vid: `${site}:${++count}`, id: op.id, site, bases: before ? [before] : heads(op.id).map((h) => h.vid), pos, at: Date.now(), block: op.op === 'delete' ? null : op.block };
       add(v);
       shown.set(op.id, v.vid);
       made.push(v);
@@ -130,17 +135,73 @@ window.startMesh = (site, first, channelName = 'mesh-spike') => {
   /** pid → {pid, id, heads: [vid], block, by, votes: {site: bool}} */
   const proposals = new Map();
   const members = () => [...people.entries()].filter(([, p]) => Date.now() - p.at < 10_000).map(([s]) => s);
+  /** Every version a version was made from, itself included. */
+  const before = (vid, seen = new Set()) => { if (seen.has(vid) || !versions.has(vid)) return seen; seen.add(vid); for (const b of versions.get(vid).bases) before(b, seen); return seen; };
+  /** The newest version every one of `hs` was made from. */
+  const common = (hs) => {
+    const sets = hs.map((h) => before(h.vid));
+    let v = hs[0];
+    for (const guard = new Set(); v && !guard.has(v.vid); v = versions.get(v.bases[0])) { guard.add(v.vid); if (sets.every((s) => s.has(v.vid)) && !hs.some((h) => h.vid === v.vid)) return v; }
+    return undefined;
+  };
   const tally = async (pid) => {
     const p = proposals.get(pid);
     if (!p || p.done) return;
     const yes = Object.values(p.votes).filter(Boolean).length;
     if (yes * 2 <= members().length) return;
     p.done = true;
-    // The same version whoever counts the votes, so several tabs adopting it is one adoption.
-    const v = { vid: `~${pid}`, id: p.id, site: '~', bases: p.heads, pos: versions.get(p.heads[0]).pos, block: p.block };
-    if (add(v)) post({ versions: [v] });
+    // The paragraphs of one proposal are adopted together or not at all. Each is the same
+    // version whoever counts the votes: the reviewed words put into the paragraph the versions
+    // were made from, by the engine, so formatting outside what changed is kept.
+    const made = [];
+    for (const item of p.items) {
+      const from = versions.get(item.base);
+      if (!from || from.block === null || from.block.kind !== 'para') { stats.errors.push(`proposal ${pid}: no paragraph to put the words into for ${item.id}`); return; }
+      const { block } = await run('collab.retext', { block: from.block, text: item.text });
+      made.push({ vid: `~${pid}/${item.id}`, id: item.id, site: '~', bases: item.heads, pos: from.pos, at: Date.now(), block });
+    }
+    const fresh = made.filter(add);
+    if (fresh.length) post({ versions: fresh });
     await sync();
-    await show(new Set([p.id]));
+    await show(new Set(p.items.map((i) => i.id)));
+  };
+
+  // When every diverged paragraph has been left alone for a while, a reviewer is asked once
+  // about all of them together, since changes in different paragraphs can depend on each other.
+  // With each: what it was, each person's version, and a draft of them as one where they changed
+  // different parts of it. The draft is characters put together and nothing more; whether it
+  // holds up in meaning and tone is the reviewer's to judge, with the paragraphs around it and
+  // what else each person changed.
+  const asked = new Set();
+  const reviews = [];
+  const review = async () => {
+    const ids = [...of.keys()].filter((id) => heads(id).length > 1);
+    if (!ids.length || ids.some((id) => Date.now() - (touched.get(id) ?? 0) < IDLE)) return;
+    const authors = [...new Set(ids.flatMap((id) => heads(id).map((h) => h.site)))].filter((s) => s !== '~').sort();
+    if (authors[0] !== site) return;
+    const key = ids.flatMap((id) => heads(id).map((h) => h.vid)).sort().join(' ');
+    if (asked.has(key)) return;
+    asked.add(key);
+    const items = [];
+    for (const id of ids) {
+      const hs = heads(id);
+      const base = common(hs);
+      const paras = base && base.block?.kind === 'para' && hs.every((h) => h.block?.kind === 'para');
+      const draft = paras ? await run('collab.merge', { base: base.block, versions: hs.map((h) => h.block) }) : { draft: null };
+      items.push({ id, base: base?.vid, heads: hs.map((h) => h.vid), was: base ? words(base) : null, versions: hs.map((h) => ({ by: h.site, text: words(h) })), draft: draft.draft ? draft.text : null });
+    }
+    const since = Math.min(...ids.flatMap((id) => heads(id).map((h) => h.at ?? Date.now()))) - 60_000;
+    const order = live();
+    const request = {
+      rid: `${site}-${++count}`,
+      items,
+      // The document in order; a diverged paragraph is given as it was before it diverged.
+      context: order.map((v) => ({ id: v.id, diverged: ids.includes(v.id), text: ids.includes(v.id) ? items.find((i) => i.id === v.id).was : words(v) })),
+      // What else each person changed lately, in paragraphs that have not diverged.
+      recent: order.filter((v) => !ids.includes(v.id) && v.site !== '~' && (v.at ?? 0) >= since).map((v) => ({ by: v.site, id: v.id, text: words(v) })),
+    };
+    reviews.push(request);
+    post({ review: request });
   };
 
   // Undo that would take back someone else's change: they are asked first.
@@ -163,6 +224,7 @@ window.startMesh = (site, first, channelName = 'mesh-spike') => {
       inbox.push(...data.versions);
       if (inbox.length === data.versions.length) next(() => merge(inbox.splice(0)));
     } else if ('presence' in data) people.set(data.from, { ...(data.presence ?? {}), at: Date.now() });
+    else if (data.review) reviews.push(data.review);
     else if (data.proposal) proposals.set(data.proposal.pid, data.proposal);
     else if (data.vote) next(async () => { const p = proposals.get(data.vote.pid); if (p) { p.votes[data.vote.site] = data.vote.yes; await tally(p.pid); } });
     else if (data.ask) answer(data.ask).then((yes) => post({ to: data.from, answer: { aid: data.ask.aid, yes } }));
@@ -173,7 +235,7 @@ window.startMesh = (site, first, channelName = 'mesh-spike') => {
     ? next(async () => { joined = true; await sync(); })
     : (post({ hello: true }), whenGiven);
   let waiting = false;
-  const tick = () => { if (waiting || !joined) return; waiting = true; next(async () => { waiting = false; await sync(); }); };
+  const tick = () => { if (waiting || !joined) return; waiting = true; next(async () => { waiting = false; await sync(); await review(); }); };
   const timer = setInterval(tick, 100);
   const beat = setInterval(() => { if (joined) post({ presence: people.get(site) }); }, 2000);
 
@@ -186,18 +248,19 @@ window.startMesh = (site, first, channelName = 'mesh-spike') => {
     diverged: () => [...of.keys()].map((id) => ({ id, versions: heads(id).map((v) => ({ vid: v.vid, by: v.site, text: words(v) })) })).filter((d) => d.versions.length > 1),
     /** Where everyone is: the block, how far into it, and which block of this tab's document that is. */
     people: () => { const order = live().map((v) => v.id); return [...people.entries()].map(([who, p]) => ({ who, id: p.id, off: p.off, block: order.indexOf(p.id) })); },
-    /** Puts one version to the group for a diverged block: `text` in this tab's own version of it (what an AI reviewer would hand over). */
+    /** Puts words for a diverged paragraph to the group, as a person may; a reviewer's proposal has the same shape and may cover several paragraphs. */
     propose: (id, text) => next(async () => {
       await sync();
-      const mine = versions.get(shown.get(id));
-      const block = { ...mine.block, text, runs: [{ ...(mine.block.runs?.[0] ?? {}), len: new TextEncoder().encode(text).length }] };
-      const p = { pid: `${site}-${++count}`, id, heads: heads(id).map((v) => v.vid), block, by: site, votes: { [site]: true } };
+      const hs = heads(id);
+      const p = { pid: `${site}-${++count}`, by: site, note: '', items: [{ id, base: common(hs)?.vid, heads: hs.map((v) => v.vid), text }], votes: { [site]: true } };
       proposals.set(p.pid, p);
       post({ proposal: p });
       await tally(p.pid);
       return p.pid;
     }),
-    proposals: () => [...proposals.values()].map((p) => ({ pid: p.pid, id: p.id, by: p.by, text: p.block.text, votes: p.votes, done: p.done === true })),
+    proposals: () => [...proposals.values()].map((p) => ({ pid: p.pid, by: p.by, note: p.note, items: p.items.map((i) => ({ id: i.id, text: i.text })), votes: p.votes, done: p.done === true })),
+    /** What reviewers have been asked, as this tab saw it. */
+    reviews: () => reviews,
     vote: (pid, yes) => next(async () => { const p = proposals.get(pid); p.votes[site] = yes; post({ vote: { pid, site, yes } }); await tally(pid); }),
     /** How this tab answers when asked to let its change be taken back by someone's Undo. */
     onAsk: (handler) => { answer = handler; },

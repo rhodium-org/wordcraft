@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use wordcraft_doc::{Block, Blocks, Pos, StoryRef};
+use wordcraft_doc::{Block, Blocks, Paragraph, Pos, StoryRef};
 
 use crate::{CmdError, CmdResult, CommandSpec, Session};
 
@@ -459,6 +459,177 @@ fn adopt(s: &mut Session, v: &Value) -> CmdResult {
     Ok(json!({"blocks": ids.len()}))
 }
 
+/// The part of `old` that `new` changed, as byte ranges: `(start, end in old, end in new)`. One
+/// range, from the first difference to the last.
+fn changed(old: &str, new: &str) -> (usize, usize, usize) {
+    let head: usize = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
+    let room = old.len().min(new.len()) - head;
+    let mut tail = 0;
+    for (a, b) in old.chars().rev().zip(new.chars().rev()) {
+        if a != b || tail + a.len_utf8() > room {
+            break;
+        }
+        tail += a.len_utf8();
+    }
+    (head, old.len() - tail, new.len() - tail)
+}
+
+/// The same, found from the end first: where the words either side of the change repeat, the two
+/// place it differently (`A: ` before `Alpha` is at 0 this way and after the `A` the other).
+fn changed_from_end(old: &str, new: &str) -> (usize, usize, usize) {
+    let tail: usize = old.chars().rev().zip(new.chars().rev()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
+    let room = old.len().min(new.len()) - tail;
+    let mut head = 0;
+    for (a, b) in old.chars().zip(new.chars()) {
+        if a != b || head + a.len_utf8() > room {
+            break;
+        }
+        head += a.len_utf8();
+    }
+    (head, old.len() - tail, new.len() - tail)
+}
+
+/// `from..to` of a paragraph, with its formatting and objects.
+fn piece(p: &Paragraph, from: usize, to: usize) -> Result<Paragraph, CmdError> {
+    let mut head = p.clone();
+    let mut rest = head.split_off(from)?;
+    rest.split_off(to - from)?;
+    Ok(rest)
+}
+
+/// Two versions of a paragraph put together where they changed different parts of it. `None`
+/// where they changed the same part, or one changed only formatting the other also touched.
+/// This looks at characters alone: what it makes can still be at odds in meaning or in tone,
+/// so it is a draft for a reviewer and is never adopted as it stands.
+fn merged(base: &Paragraph, a: &Paragraph, b: &Paragraph) -> Result<Option<Paragraph>, CmdError> {
+    if a == base {
+        return Ok(Some(b.clone()));
+    }
+    if b == base || a == b {
+        return Ok(Some(a.clone()));
+    }
+    if a.text == base.text || b.text == base.text {
+        return Ok(None);
+    }
+    let props = match (a.props == base.props, b.props == base.props) {
+        (_, true) => a.props.clone(),
+        (true, false) => b.props.clone(),
+        (false, false) if a.props == b.props => a.props.clone(),
+        (false, false) => return Ok(None),
+    };
+    let (ca, cb) = (changed(&base.text, &a.text), changed(&base.text, &b.text));
+    let ((first, f), (second, s)) = if ca.0 <= cb.0 { ((a, ca), (b, cb)) } else { ((b, cb), (a, ca)) };
+    // Apart: the first ends before the second starts, or they touch and both replaced something.
+    let apart = |f: (usize, usize, usize), s: (usize, usize, usize)| f.1 < s.0 || (f.1 == s.0 && f.0 < f.1 && s.0 < s.1);
+    // However each change is placed, they must be apart, and the same way round.
+    let (fe, se) = (changed_from_end(&base.text, &first.text), changed_from_end(&base.text, &second.text));
+    if !(apart(f, s) && apart(fe, se) && apart(f, se) && apart(fe, s)) {
+        return Ok(None);
+    }
+    let mut out = piece(first, 0, f.2)?;
+    out.append(piece(base, f.1, s.0)?);
+    out.append(piece(second, s.0, second.text.len())?);
+    out.props = props;
+    out.mark = if first.mark == base.mark { second.mark.clone() } else { first.mark.clone() };
+    out.section = base.section.clone();
+    Ok(Some(out))
+}
+
+fn para_of(v: &Value, what: &str) -> Result<Paragraph, CmdError> {
+    match serde_json::from_value::<Block>(v.clone()) {
+        Ok(Block::Para(p)) => Ok(p),
+        Ok(Block::Table(_)) => Err(CmdError::Params(format!("collab: {what} is a table"))),
+        Err(e) => Err(CmdError::Params(format!("collab: {what}: {e}"))),
+    }
+}
+
+/// A draft of several versions of one paragraph as one, for a reviewer to judge.
+fn merge(_: &mut Session, v: &Value) -> CmdResult {
+    let base = para_of(v.get("base").unwrap_or(&Value::Null), "base")?;
+    let versions = v.get("versions").and_then(Value::as_array).ok_or_else(|| CmdError::Params("collab.merge: versions".into()))?;
+    let mut so_far = base.clone();
+    for (i, version) in versions.iter().enumerate() {
+        let next = para_of(version, "a version")?;
+        // Each further version is put together with what the ones before it made.
+        let Some(m) = (if i == 0 { Some(next) } else { merged(&base, &so_far, &next)? }) else { return Ok(json!({"draft": null})) };
+        so_far = m;
+    }
+    Ok(json!({"draft": serde_json::to_value(Block::Para(so_far.clone())).unwrap_or(Value::Null), "text": so_far.text}))
+}
+
+/// The parts of `old` to replace to make it `new`, word by word: `(from, to in old, the words)`,
+/// in order. Words that are in both, in the same order, are left alone.
+fn word_changes<'a>(old: &str, new: &'a str) -> Vec<(usize, usize, &'a str)> {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.split_inclusive(char::is_whitespace).collect(), new.split_inclusive(char::is_whitespace).collect());
+    // Too long to line up word by word: one change, from the first difference to the last.
+    if a.len().saturating_mul(b.len()) > 4_000_000 {
+        let (from, to, new_to) = changed(old, new);
+        return vec![(from, to, new.get(from..new_to).unwrap_or(""))];
+    }
+    // The longest run of words common to both, by the usual table, read from the end.
+    let width = b.len() + 1;
+    let mut table = vec![0u32; (a.len() + 1) * width];
+    let at = |i: usize, j: usize| i * width + j;
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            let v = if a.get(i) == b.get(j) {
+                table.get(at(i + 1, j + 1)).copied().unwrap_or(0) + 1
+            } else {
+                table.get(at(i + 1, j)).copied().unwrap_or(0).max(table.get(at(i, j + 1)).copied().unwrap_or(0))
+            };
+            if let Some(slot) = table.get_mut(at(i, j)) {
+                *slot = v;
+            }
+        }
+    }
+    let mut out: Vec<(usize, usize, &str)> = Vec::new();
+    let (mut i, mut j, mut off_a, mut off_b) = (0, 0, 0, 0);
+    let mut open: Option<(usize, usize)> = None;
+    loop {
+        let same = i < a.len() && j < b.len() && a.get(i) == b.get(j);
+        if same || (i == a.len() && j == b.len()) {
+            if let Some((from_a, from_b)) = open.take() {
+                out.push((from_a, off_a, new.get(from_b..off_b).unwrap_or("")));
+            }
+            if !same {
+                break;
+            }
+            off_a += a.get(i).map_or(0, |w| w.len());
+            off_b += b.get(j).map_or(0, |w| w.len());
+            i += 1;
+            j += 1;
+            continue;
+        }
+        open.get_or_insert((off_a, off_b));
+        let drop_old = j == b.len() || (i < a.len() && table.get(at(i + 1, j)).copied().unwrap_or(0) >= table.get(at(i, j + 1)).copied().unwrap_or(0));
+        if drop_old {
+            off_a += a.get(i).map_or(0, |w| w.len());
+            i += 1;
+        } else {
+            off_b += b.get(j).map_or(0, |w| w.len());
+            j += 1;
+        }
+    }
+    out
+}
+
+/// A paragraph with its words made `text`: only the words that differ are replaced, so the
+/// formatting and objects of the rest stay. `lost` counts objects that were among the replaced.
+fn retext(_: &mut Session, v: &Value) -> CmdResult {
+    let mut p = para_of(v.get("block").unwrap_or(&Value::Null), "block")?;
+    let text = v.get("text").and_then(Value::as_str).ok_or_else(|| CmdError::Params("collab.retext: text".into()))?;
+    let old = p.text.clone();
+    let mut lost = 0;
+    // From the end, so the places before it stay where they were.
+    for (from, to, with) in word_changes(&old, text).into_iter().rev() {
+        lost += old.get(from..to).map_or(0, |gone| gone.chars().filter(|c| *c == wordcraft_doc::para::OBJ).count());
+        let props = p.props_at(if from < to { from + 1 } else { from }.min(p.text.len())).clone();
+        p.delete(from, to)?;
+        p.insert_text(from, with, &props)?;
+    }
+    Ok(json!({"block": serde_json::to_value(Block::Para(p)).unwrap_or(Value::Null), "lost": lost}))
+}
+
 thread_local! {
     /// The document `collab_each_step` is running for (its closure cannot borrow the session).
     static CURRENT: RefCell<u64> = const { RefCell::new(0) };
@@ -485,6 +656,12 @@ pub fn specs() -> Vec<CommandSpec> {
             .pure(),
         CommandSpec::new("collab.undoImpact", "Shared Editing: What Undo Takes Back of Theirs", "Host", undo_impact)
             .params(r#"{"redo"?: bool} → {blocks: [id]} (blocks the next Undo, or Redo, would change that hold someone else's change)"#)
+            .pure(),
+        CommandSpec::new("collab.merge", "Shared Editing: Draft of Versions as One", "Host", merge)
+            .params(r#"{"base": block, "versions": [block]} → {draft: block | null, text?} (the versions put together where they changed different parts of the paragraph; null where they changed the same part; a draft for a reviewer, who also judges meaning and tone)"#)
+            .pure(),
+        CommandSpec::new("collab.retext", "Shared Editing: A Paragraph with Reviewed Words", "Host", retext)
+            .params(r#"{"block": block, "text": string} → {block, lost} (the paragraph with its words made `text`, formatting kept outside the part that differs)"#)
             .pure(),
         CommandSpec::new("collab.grant", "Shared Editing: They Agreed to the Undo", "Host", grant)
             .params(r#"{"redo"?: bool} → {blocks: [id]} (the next Undo, or Redo, may take back these blocks' changes by others)"#)

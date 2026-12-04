@@ -307,3 +307,76 @@ fn typing_after_their_change_in_the_same_paragraph_is_a_step_of_its_own() {
     assert!(a.run("edit.undo", &json!({})).is_err(), "the step before it is the one they changed after");
 }
 
+
+/// `Alpha beta gamma delta` with `beta` bold, and versions of it as two people would leave it.
+fn versions_of(edits: &[(usize, usize, &str)]) -> (Value, Vec<Value>) {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    run(&mut s, "text.insert", json!({"text": "Alpha beta gamma delta"}));
+    run(&mut s, "select.range", json!({"anchor": {"story": "body", "path": [0], "off": 6}, "focus": {"story": "body", "path": [0], "off": 10}}));
+    run(&mut s, "format.bold", json!({}));
+    let base = serde_json::to_value(&*s.doc.body[0]).unwrap();
+    let mut out = Vec::new();
+    for (from, to, with) in edits {
+        let mut v = Session::new(wordcraft_doc::Document::new());
+        v.doc.body = s.doc.body.clone();
+        run(&mut v, "select.range", json!({"anchor": {"story": "body", "path": [0], "off": from}, "focus": {"story": "body", "path": [0], "off": to}}));
+        run(&mut v, "text.insert", json!({"text": with}));
+        out.push(serde_json::to_value(&*v.doc.body[0]).unwrap());
+    }
+    (base, out)
+}
+
+fn bold_words(block: &Value) -> Vec<String> {
+    let text = block["text"].as_str().unwrap();
+    let mut at = 0;
+    let mut out = Vec::new();
+    for r in block["runs"].as_array().unwrap() {
+        let len = r["len"].as_u64().unwrap() as usize;
+        if r["props"]["bold"] == json!(true) {
+            out.push(text[at..at + len].to_string());
+        }
+        at += len;
+    }
+    out
+}
+
+#[test]
+fn versions_that_changed_different_parts_make_a_draft_with_formatting_kept() {
+    let (base, versions) = versions_of(&[(0, 5, "First"), (17, 22, "last")]);
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    let out = run(&mut s, "collab.merge", json!({"base": base, "versions": versions}));
+    assert_eq!(out["text"], json!("First beta gamma last"));
+    assert_eq!(bold_words(&out["draft"]), ["beta"], "the bold word is still bold, and only it");
+}
+
+#[test]
+fn versions_that_changed_the_same_part_make_no_draft() {
+    let (base, versions) = versions_of(&[(11, 16, "GAMMA"), (11, 16, "gamut")]);
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    assert_eq!(run(&mut s, "collab.merge", json!({"base": base, "versions": versions}))["draft"], Value::Null);
+    let (base, versions) = versions_of(&[(0, 0, "A: "), (0, 0, "B: ")]);
+    assert_eq!(run(&mut s, "collab.merge", json!({"base": base, "versions": versions}))["draft"], Value::Null, "both added at the same place");
+}
+
+#[test]
+fn reviewed_words_go_into_the_paragraph_with_formatting_kept() {
+    let (base, _) = versions_of(&[]);
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    let out = run(&mut s, "collab.retext", json!({"block": base, "text": "Alpha beta gamma, then delta at last"}));
+    assert_eq!(out["block"]["text"], json!("Alpha beta gamma, then delta at last"));
+    assert_eq!(bold_words(&out["block"]), ["beta"]);
+    assert_eq!(out["lost"], json!(0));
+}
+
+#[test]
+fn reviewed_words_changed_either_side_of_a_formatted_word_leave_it_formatted() {
+    let (base, _) = versions_of(&[]);
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    let out = run(&mut s, "collab.retext", json!({"block": base, "text": "First beta gamma and the last delta"}));
+    assert_eq!(out["block"]["text"], json!("First beta gamma and the last delta"));
+    assert_eq!(bold_words(&out["block"]), ["beta"], "changed before it and after it, and it is still bold, and only it");
+    let same = run(&mut s, "collab.retext", json!({"block": base, "text": "Alpha beta gamma delta"}));
+    assert_eq!(same["block"], base, "the same words change nothing");
+    let all = run(&mut s, "collab.retext", json!({"block": base, "text": "Wholly other"}));
+    assert_eq!(all["block"]["text"], json!("Wholly other"));
+}

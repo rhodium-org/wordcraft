@@ -20,6 +20,7 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applic
 const server = createServer(async (req, res) => {
   const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (path === '/host.html') return void res.writeHead(200, { 'Content-Type': 'text/html' }).end(host);
+  if (path === '/reviewer.html') return void res.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html><script>${await readFile(join(HERE, 'reviewer.js'), 'utf8')}</script>`);
   const file = normalize(join(SITE, path));
   try { await stat(file); res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(await readFile(file)); }
   catch { res.writeHead(404).end(); }
@@ -40,6 +41,7 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 async function tab(site, first, template = 'blank', channel = 'mesh-spike') {
   const page = await browser.newPage();
+  await page.evaluateOnNewDocument(() => { window.__meshIdle = 1500; });
   await page.setViewport({ width: 1100, height: 800 });
   page.on('pageerror', (e) => console.log(`[${site}] page error: ${e.message}`));
   await page.goto(`http://127.0.0.1:${server.address().port}/host.html`);
@@ -229,6 +231,55 @@ try {
   for (let i = 0; i < 100; i++) { three = await Promise.all([e, f, g].map(look)); if (three.every((x) => x.texts[0] === all3)) break; await sleep(100); }
   const left = await Promise.all([e, f, g].map((p) => p.evaluate(() => window.mesh.diverged().length)));
   check('two to one adopts it for all three, the one who voted against included', three.every((x) => x.texts[0] === all3) && left.every((n) => n === 0), { texts: three.map((x) => x.texts[0]), diverged: left });
+
+  // A reviewer: two people change two paragraphs that depend on each other, in different places.
+  const h = await tab('h', true, 'blank', 'mesh-review');
+  await run(h, 'text.insert', { text: 'The plan is approved.' });
+  await run(h, 'text.newParagraph');
+  await run(h, 'text.insert', { text: 'Nothing here changes.' });
+  await run(h, 'text.newParagraph');
+  await run(h, 'text.insert', { text: 'We start on Monday.' });
+  await run(h, 'select.range', { anchor: { story: 'body', path: [0], off: 9 }, focus: { story: 'body', path: [0], off: 11 } });
+  await run(h, 'format.bold');
+  const i = await tab('i', false, 'blank', 'mesh-review');
+  await same(h, i, (t) => t.length === 3 && t[2] === 'We start on Monday.');
+  const reviewer = await browser.newPage();
+  await reviewer.exposeFunction('__reviewer', (request) => {
+    // What a model would be asked to do: here, scripted. Both paragraphs come back as one
+    // proposal because they depend on each other; the first keeps the draft, the second does
+    // not, since "They start on Tuesday" would contradict the first paragraph's "we".
+    if (request.items.length === 1) return { proposals: [{ note: 'They disagree on how much; the paragraph before does not settle it.', items: [{ id: request.items[0].id, text: 'Something here changes.' }] }] };
+    const [first, last] = request.items;
+    return { proposals: [{ note: 'The two paragraphs belong together: the second follows the first in who is speaking.', items: [{ id: first.id, text: first.draft }, { id: last.id, text: 'We start on Tuesday, once the board has signed.' }] }] };
+  });
+  await reviewer.goto(`http://127.0.0.1:${server.address().port}/reviewer.html`);
+  await reviewer.evaluate(() => window.startReviewer('mesh-review'));
+  const swap = (page, block, from, to, text) => run(page, 'select.range', { anchor: { story: 'body', path: [block], off: from }, focus: { story: 'body', path: [block], off: to } }).then(() => run(page, 'text.insert', { text }));
+  await Promise.all([swap(h, 0, 4, 8, 'proposal'), swap(i, 0, 20, 20, ' by the board')]);
+  await Promise.all([swap(h, 2, 12, 18, 'Tuesday'), swap(i, 2, 0, 2, 'They')]);
+  let heard = [];
+  for (let n = 0; n < 100 && !heard.length; n++) { await sleep(200); heard = await reviewer.evaluate(() => window.__heard); }
+  await sleep(800);
+  const req = heard[0];
+  check('when editing stops the reviewer is asked once, about both paragraphs together', heard.length === 1 && req?.items.length === 2, { asked: heard.length, items: req?.items.map((x) => ({ was: x.was, versions: x.versions, draft: x.draft })) });
+  check('with a draft of each where different parts changed, the paragraphs around, and marked as a draft only', req?.items[0].draft === 'The proposal is approved by the board.' && req?.items[1].draft === 'They start on Tuesday.' && req?.context.some((c) => c.text === 'Nothing here changes.' && !c.diverged), { context: req?.context });
+  let [lh, li] = await Promise.all([look(h), look(i)]);
+  const put = await h.evaluate(() => window.mesh.proposals());
+  check('the draft is not adopted, and the reviewer\'s proposal waits for a vote', lh.texts[0] === 'The proposal is approved.' && li.texts[0] === 'The plan is approved by the board.' && put.length === 1 && put[0].by === 'reviewer' && put[0].items.length === 2 && !put[0].done, { h: lh.texts, i: li.texts, proposals: put });
+  await h.evaluate((pid) => window.mesh.vote(pid, true), put[0].pid);
+  await sleep(600);
+  [lh, li] = await Promise.all([look(h), look(i)]);
+  check('one vote of two adopts neither paragraph', lh.texts[2] === 'We start on Tuesday.' && li.texts[2] === 'They start on Monday.', { h: lh.texts, i: li.texts });
+  await i.evaluate((pid) => window.mesh.vote(pid, true), put[0].pid);
+  r = await same(h, i, (t) => t[0] === 'The proposal is approved by the board.' && t[2] === 'We start on Tuesday, once the board has signed.');
+  const bold = await i.evaluate(async () => { const d = await window.wordcraft.docInspect({ text: true }); const b = d.blocks[0]; return (b.runs ?? []).filter((x) => x.props?.bold).map((x) => b.text.slice(x.start, x.end)); });
+  check('both vote: both paragraphs are adopted together in both tabs, and the bold word is still bold', r.ok && JSON.stringify(bold) === JSON.stringify(['is']) && (await h.evaluate(() => window.mesh.diverged().length)) === 0, { h: r.a?.texts, i: r.b?.texts, bold });
+  // Both change the same words: there is no draft, and the reviewer is still asked.
+  await Promise.all([swap(h, 1, 0, 7, 'Little'), swap(i, 1, 0, 7, 'Much')]);
+  for (let n = 0; n < 100 && heard.length < 2; n++) { await sleep(200); heard = await reviewer.evaluate(() => window.__heard); }
+  check('the same words changed by both: the reviewer is asked with no draft', heard.length === 2 && heard[1].items.length === 1 && heard[1].items[0].draft === null, { items: heard[1]?.items.map((x) => ({ was: x.was, versions: x.versions, draft: x.draft })) });
+  const relays = { h: (await h.evaluate(() => window.mesh.stats)).errors, i: (await i.evaluate(() => window.mesh.stats)).errors };
+  check('nothing went wrong in these relays', relays.h.length + relays.i.length === 0, relays);
 
   await c.bringToFront();
   await c.screenshot({ path: join(OUT, 'sample-owner.png') });
