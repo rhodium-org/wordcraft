@@ -30,6 +30,8 @@ struct State {
     known: HashMap<usize, (Arc<Block>, String)>,
     /// The body as of the last pull or apply.
     synced: Vec<(String, Arc<Block>)>,
+    /// The blocks that came from someone else, by address.
+    theirs: HashSet<usize>,
     /// Changes of this person's found while applying someone else's, for the next pull.
     pending: Vec<Value>,
 }
@@ -227,6 +229,9 @@ fn with_state<T>(s: &Session, f: impl FnOnce(&mut State) -> T) -> T {
 
 fn pull(s: &mut Session, v: &Value) -> CmdResult {
     let body = s.doc.body.clone();
+    let s_focus = s.sel.focus.clone();
+    // The whole document, for someone joining: styles, numbering, headers, footers, notes, settings.
+    let document = (v.get("all").and_then(Value::as_bool) == Some(true)).then(|| serde_json::to_value(&s.doc).unwrap_or(Value::Null));
     with_state(s, |state| {
         if state.site.is_empty() {
             let site = v.get("site").and_then(Value::as_str).unwrap_or("").trim();
@@ -238,12 +243,15 @@ fn pull(s: &mut Session, v: &Value) -> CmdResult {
         let mut ops = std::mem::take(&mut state.pending);
         ops.extend(state.diff(&body));
         let order: Vec<&str> = state.synced.iter().map(|(id, _)| id.as_str()).collect();
-        let mut out = json!({"site": state.site, "ops": ops, "order": order});
+        // Where this person is, by block id, so it means the same in everyone's document.
+        let caret = hold(state, &body, &s_focus).map(|id| json!({"id": id, "off": s_focus.off}));
+        let mut out = json!({"site": state.site, "ops": ops, "order": order, "caret": caret});
         if v.get("all").and_then(Value::as_bool) == Some(true) {
             let blocks: Vec<Value> =
                 state.synced.iter().map(|(id, b)| json!({"id": id, "block": serde_json::to_value(&**b).unwrap_or(Value::Null)})).collect();
             if let Some(o) = out.as_object_mut() {
                 o.insert("blocks".into(), Value::Array(blocks));
+                o.insert("document".into(), document.unwrap_or(Value::Null));
             }
         }
         Ok(out)
@@ -272,6 +280,8 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
     let order = order.as_deref();
     let mut body = s.doc.body.clone();
     let mut sel = s.sel.clone();
+    // Each changed block as it was here just before.
+    let mut before: HashMap<String, Arc<Block>> = HashMap::new();
     let moved = with_state(s, |state| {
         if state.site.is_empty() {
             return Err(CmdError::Failed("collab.apply: collab.pull has not been called for this document".into()));
@@ -282,6 +292,12 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
         for r in &remote {
             if let Some(b) = &r.block {
                 state.know(b, &r.id);
+                state.theirs.insert(addr(b));
+            }
+            if let Some(i) = state.index(&body, &r.id)
+                && let Some(old) = body.get(i)
+            {
+                before.insert(r.id.clone(), old.clone());
             }
         }
         let anchor = hold(state, &body, &sel.anchor);
@@ -298,6 +314,16 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
             let anchor = hold(state, &doc.body, &sel.anchor);
             let focus = hold(state, &doc.body, &sel.focus);
             for r in &remote {
+                // A step that holds an older version of the block than the one being replaced
+                // keeps it: this person changed the block since, and undoing to that step takes
+                // their own change back, and with it the other person's (see `collab.undoImpact`).
+                if r.block.is_some()
+                    && let Some(i) = state.index(&doc.body, &r.id)
+                    && let (Some(held), Some(old)) = (doc.body.get(i), before.get(&r.id))
+                    && !(Arc::ptr_eq(held, old) || **held == **old)
+                {
+                    continue;
+                }
                 put(state, &mut doc.body, r, order);
             }
             find(state, &doc.body, &mut sel.anchor, anchor);
@@ -321,6 +347,58 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
     Ok(json!({"applied": remote.len()}))
 }
 
+/// The blocks Undo (or Redo) would change that hold someone else's change: taking the step takes
+/// their change back too, so the host asks them first.
+fn undo_impact(s: &mut Session, v: &Value) -> CmdResult {
+    let redo = v.get("redo").and_then(Value::as_bool) == Some(true);
+    let Some(step) = s.collab_step_body(redo) else { return Ok(json!({"blocks": []})) };
+    let body = s.doc.body.clone();
+    with_state(s, |state| {
+        let mut blocks = Vec::new();
+        for b in &body {
+            if !state.theirs.contains(&addr(b)) {
+                continue;
+            }
+            let Some(id) = state.id_of(b) else { continue };
+            if let Some(i) = state.index(&step, id)
+                && let Some(held) = step.get(i)
+                && !(Arc::ptr_eq(held, b) || **held == **b)
+            {
+                blocks.push(id.to_string());
+            }
+        }
+        Ok(json!({"blocks": blocks}))
+    })
+}
+
+/// Joining: the whole document someone else holds replaces this one, its blocks under their ids.
+/// Nothing of the document before is kept, and there is no step to undo.
+fn adopt(s: &mut Session, v: &Value) -> CmdResult {
+    let doc: wordcraft_doc::Document =
+        serde_json::from_value(v.get("document").cloned().unwrap_or(Value::Null)).map_err(|e| CmdError::Params(format!("collab.adopt: document: {e}")))?;
+    let ids: Vec<String> = v.get("ids").and_then(|i| serde_json::from_value(i.clone()).ok()).ok_or_else(|| CmdError::Params("collab.adopt: ids".into()))?;
+    if ids.len() != doc.body.len() {
+        return Err(CmdError::Params(format!("collab.adopt: {} ids for {} blocks", ids.len(), doc.body.len())));
+    }
+    let site = with_state(s, |state| state.site.clone());
+    let site = v.get("site").and_then(Value::as_str).map(str::to_string).filter(|x| !x.is_empty()).unwrap_or(site);
+    if site.is_empty() {
+        return Err(CmdError::Params("collab.adopt: site".into()));
+    }
+    STATES.with(|all| all.borrow_mut().remove(&s.document_id()));
+    s.set_document(doc);
+    let body = s.doc.body.clone();
+    with_state(s, |state| {
+        state.site = site;
+        for (b, id) in body.iter().zip(&ids) {
+            state.know(b, id);
+            state.theirs.insert(addr(b));
+        }
+        state.synced = body.iter().zip(&ids).map(|(b, id)| (id.clone(), b.clone())).collect();
+    });
+    Ok(json!({"blocks": ids.len()}))
+}
+
 thread_local! {
     /// The document `collab_each_step` is running for (its closure cannot borrow the session).
     static CURRENT: RefCell<u64> = const { RefCell::new(0) };
@@ -339,11 +417,17 @@ fn apply_cmd(s: &mut Session, v: &Value) -> CmdResult {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("collab.pull", "Shared Editing: My Changes", "Host", pull)
-            .params(r#"{"site"?: string (this person's id prefix; needed on the first call), "all"?: bool} → {site, ops: [{op: "set"|"insert"|"delete", id, after?, block?}], order: [id], blocks?: [{id, block}]}"#)
+            .params(r#"{"site"?: string (this person's id prefix; needed on the first call), "all"?: bool} → {site, ops: [{op: "set"|"insert"|"delete", id, after?, block?}], order: [id], caret: {id, off} | null, blocks?: [{id, block}], document?}"#)
             .pure(),
         // Not `pure` in truth: it changes the document, but takes no undo step of its own.
         CommandSpec::new("collab.apply", "Shared Editing: Their Changes", "Host", apply_cmd)
             .params(r#"{"ops": [{op: "set"|"insert"|"delete", id, after?: id, before?: id, block?}], "order"?: [id] (every block in everyone's order; places an insert where its neighbours are missing)} → {applied}"#)
+            .pure(),
+        CommandSpec::new("collab.undoImpact", "Shared Editing: What Undo Takes Back of Theirs", "Host", undo_impact)
+            .params(r#"{"redo"?: bool} → {blocks: [id]} (blocks the next Undo, or Redo, would change that hold someone else's change)"#)
+            .pure(),
+        CommandSpec::new("collab.adopt", "Shared Editing: Join", "Host", adopt)
+            .params(r#"{"document": the whole document as collab.pull {all} gives it, "ids": [id] (its body blocks' ids, in order), "site"?: string} → {blocks}"#)
             .pure(),
     ]
 }

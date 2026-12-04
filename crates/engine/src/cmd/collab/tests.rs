@@ -229,15 +229,57 @@ fn undo_past_paragraphs_someone_wrote_between_leaves_theirs_in_place() {
 }
 
 #[test]
-fn typing_before_someone_changed_the_paragraph_cannot_be_undone() {
-    // Recorded as it is, not as wanted: their version of the paragraph goes into every undo step.
-    let (mut a, mut b) = pair(&["Alpha"]);
+fn undoing_typing_someone_has_since_changed_takes_their_change_too_and_says_so() {
+    let (mut a, mut b) = pair(&["Alpha", "Beta"]);
     caret(&mut a, 0, 5);
     run(&mut a, "text.insert", json!({"text": " mine"}));
+    caret(&mut a, 1, 4);
+    run(&mut a, "text.insert", json!({"text": " also mine"}));
     ship(&mut a, &mut b);
     caret(&mut b, 0, 0);
     run(&mut b, "text.insert", json!({"text": "Theirs "}));
     ship(&mut b, &mut a);
+    let first = ids(&mut a).first().cloned().unwrap();
+    // The newest step is A's typing in `Beta`, which B never touched: nothing of B's is at stake.
+    assert_eq!(run(&mut a, "collab.undoImpact", json!({}))["blocks"], json!([]));
     run(&mut a, "edit.undo", json!({}));
-    assert_eq!(texts(&a), ["Theirs Alpha mine"], "A's ` mine` stays: the step now holds B's version");
+    assert_eq!(texts(&a), ["Theirs Alpha mine", "Beta"], "B's change to the other paragraph stays");
+    // The next is A's typing in `Alpha`, which B has changed since.
+    assert_eq!(run(&mut a, "collab.undoImpact", json!({}))["blocks"], json!([first]));
+    run(&mut a, "edit.undo", json!({}));
+    assert_eq!(texts(&a), ["Alpha", "Beta"], "A's typing is undone, and B's change with it");
+    ship(&mut a, &mut b);
+    assert_eq!(texts(&b), texts(&a));
+    assert_eq!(run(&mut a, "collab.undoImpact", json!({"redo": true}))["blocks"], json!([]), "redo puts B's change back: nothing of theirs is lost");
+}
+
+#[test]
+fn a_joiner_is_given_the_whole_document() {
+    let mut a = Session::new(crate::sample::sample_document());
+    let all = run(&mut a, "collab.pull", json!({"site": "a", "all": true}));
+    let mut b = Session::new(wordcraft_doc::Document::new());
+    run(&mut b, "collab.adopt", json!({"site": "b", "document": all["document"], "ids": all["order"]}));
+    assert_eq!(a.doc.body, b.doc.body);
+    assert_eq!(a.doc.parts.len(), b.doc.parts.len(), "headers and footers");
+    assert!(*a.doc.styles == *b.doc.styles, "styles");
+    assert!(*a.doc.numbering == *b.doc.numbering, "list numbering");
+    assert!(!b.can_undo(), "joining is not a step to undo");
+    assert_eq!(ids(&mut a), ids(&mut b));
+    caret(&mut b, 0, 0);
+    run(&mut b, "text.insert", json!({"text": "B: "}));
+    assert_eq!(ship(&mut b, &mut a), 1);
+    assert_eq!(a.doc.body, b.doc.body);
+}
+
+#[test]
+fn the_caret_is_told_by_block_id() {
+    let (mut a, mut b) = pair(&["Alpha", "Beta"]);
+    caret(&mut b, 1, 3);
+    let was = run(&mut b, "collab.pull", json!({}))["caret"].clone();
+    caret(&mut a, 0, 0);
+    run(&mut a, "text.newParagraph", json!({}));
+    ship(&mut a, &mut b);
+    let now = run(&mut b, "collab.pull", json!({}))["caret"].clone();
+    assert_eq!(was, now, "the same block and offset, though the block is now third");
+    assert_eq!(now["off"], json!(3));
 }

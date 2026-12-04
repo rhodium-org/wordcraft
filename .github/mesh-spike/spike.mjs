@@ -120,18 +120,62 @@ try {
   r = await same(a, b, (t) => t[0] === 'Top, from B' && t.length === 3 && !t[1].endsWith('!!'));
   check("Undo takes back this person's typing and leaves the other's paragraph", r.ok, { ms: r.ms, before, after: r.a?.texts, b: r.b?.texts });
 
-  // Both change the same paragraph at once: one version is kept, the same one in both tabs.
+  // Where the other person is, by paragraph, as each tab knows it.
+  await caret(b, 2, 4);
+  await sleep(600);
+  const whereB = (await a.evaluate(() => window.mesh.people())).find((p) => p.who === 'b');
+  const selB = (await look(b)).selection.focus;
+  check("each tab knows which paragraph the other person's caret is in", whereB?.block === selB.path[0] && whereB?.off === selB.off, { asAKnows: whereB, asBHas: selB });
+
+  // Both change the same paragraph at once: it diverges, each keeps their own words, nothing is lost.
   await caret(a, 2, 0);
   await caret(b, 2, 0);
   await Promise.all([run(a, 'text.insert', { text: '[A] ' }), run(b, 'text.insert', { text: '[B] ' })]);
   await sleep(1500);
-  r = await same(a, b);
-  const last = r.a?.texts?.[2] ?? '';
-  const sum = (s) => { const mid = (v) => [...v].sort((x, y) => x - y)[v.length >> 1]; return { ...s, pullMs: { n: s.pullMs.length, median: mid(s.pullMs), max: Math.max(...s.pullMs) }, applyMs: { n: s.applyMs.length, median: mid(s.applyMs), max: Math.max(...s.applyMs) }, transitMs: { median: mid(s.transitMs), max: Math.max(...s.transitMs) } }; };
+  let [la, lb] = await Promise.all([look(a), look(b)]);
+  let [da, db] = await Promise.all([a, b].map((p) => p.evaluate(() => window.mesh.diverged())));
+  check('the same paragraph changed by both at once: each keeps their own words', la.texts[2].startsWith('[A] Beta') && lb.texts[2].startsWith('[B] Beta'), { a: la.texts[2], b: lb.texts[2] });
+  check("and both tabs hold both versions, marked as diverged", da.length === 1 && JSON.stringify(da) === JSON.stringify(db) && da[0].versions.length === 2, { a: da, b: db });
+  // Each goes on typing in their own version while it is diverged.
+  await run(a, 'text.insert', { text: 'more ' });
+  await sleep(800);
+  [la, lb] = await Promise.all([look(a), look(b)]);
+  da = await b.evaluate(() => window.mesh.diverged());
+  check('typing on while diverged stays in that person\'s version, and the other tab is told of it', la.texts[2].startsWith('[A] more Beta') && lb.texts[2].startsWith('[B] Beta') && da[0]?.versions.some((v) => v.text.startsWith('[A] more Beta')), { a: la.texts[2], b: lb.texts[2], bKnows: da[0]?.versions.map((v) => v.text) });
+
+  // A unified version is put to the group (the words an AI reviewer would hand over) and voted in.
+  const unified = `[A] more [B] ${la.texts[2].slice('[A] more '.length)}`;
+  const pid = await a.evaluate((id, text) => window.mesh.propose(id, text), da[0].id, unified);
+  await sleep(600);
+  [la, lb] = await Promise.all([look(a), look(b)]);
+  const waitingOn = await b.evaluate(() => window.mesh.proposals());
+  check('one vote of two does not adopt it', la.texts[2].startsWith('[A] more Beta') && lb.texts[2].startsWith('[B] Beta') && waitingOn[0]?.done === false, { proposals: waitingOn });
+  await b.evaluate((pid) => window.mesh.vote(pid, true), pid);
+  r = await same(a, b, (t) => t[2] === unified);
+  da = await a.evaluate(() => window.mesh.diverged());
+  check('a majority adopts it: both tabs show the unified paragraph and nothing is diverged', r.ok && da.length === 0, { ms: r.ms, a: r.a?.texts[2], b: r.b?.texts[2], diverged: da });
+
+  // Undo across someone else's change: they are asked, and it happens only if they agree.
+  await caret(a, 1, 0);
+  await run(a, 'text.insert', { text: 'A-first ' });
+  r = await same(a, b, (t) => t[1].startsWith('A-first '));
+  await caret(b, 1, 0);
+  await run(b, 'text.insert', { text: 'B-then ' });
+  r = await same(a, b, (t) => t[1].startsWith('B-then A-first '));
+  check('one after the other in a paragraph is no divergence', r.ok && (await a.evaluate(() => window.mesh.diverged())).length === 0, { a: r.a?.texts[1] });
+  await b.evaluate(() => { window.__asked = []; window.mesh.onAsk(async (ask) => { window.__asked.push(ask); return false; }); });
+  let undone = await a.evaluate(() => window.mesh.undo());
+  await sleep(500);
+  r = await same(a, b, (t) => t[1].startsWith('B-then A-first '));
+  check('Undo of typing someone has since changed asks them; refused, nothing changes', undone.done === false && r.ok, { undone, asked: await b.evaluate(() => window.__asked) });
+  await b.evaluate(() => window.mesh.onAsk(async () => true));
+  undone = await a.evaluate(() => window.mesh.undo());
+  r = await same(a, b, (t) => !t[1].includes('A-first') && !t[1].includes('B-then'));
+  check('agreed, the Undo takes back both, in both tabs', undone.done === true && r.ok, { undone, a: r.a?.texts[1], b: r.b?.texts[1] });
+
+  const sum = (s) => { const mid = (v) => [...v].sort((x, y) => x - y)[v.length >> 1]; return { ...s, pullMs: { n: s.pullMs.length, median: mid(s.pullMs), max: Math.max(...s.pullMs) }, applyMs: { n: s.applyMs.length, median: mid(s.applyMs), max: Math.max(...s.applyMs) } }; };
   const stats = { a: sum(await a.evaluate(() => window.mesh.stats)), b: sum(await b.evaluate(() => window.mesh.stats)) };
-  console.log('visible:', await a.evaluate(() => document.visibilityState), await b.evaluate(() => document.visibilityState));
-  check('the same paragraph changed by both at once: the tabs agree', r.ok, { kept: last, bothKept: last.includes('[A]') && last.includes('[B]') });
-  check('the order the host holds is the order in each document, and nothing went wrong', stats.a.misordered + stats.b.misordered === 0 && stats.a.errors.length + stats.b.errors.length === 0, stats);
+  check('nothing went wrong in either relay', stats.a.errors.length + stats.b.errors.length === 0, stats);
   const orders = await Promise.all([a, b].map((p) => p.evaluate(async () => ({ host: window.mesh.order(), engine: (await window.wordcraft.execute('collab.pull', {})).order }))));
   check('block ids agree between the tabs and with the engine', JSON.stringify(orders[0].host) === JSON.stringify(orders[1].host) && orders.every((o) => JSON.stringify(o.host) === JSON.stringify(o.engine)), orders);
   await a.screenshot({ path: join(OUT, 'tab-a.png') });
@@ -141,9 +185,9 @@ try {
   const d = await tab('d', false, 'blank', 'mesh-sample');
   const whole = (page) => page.evaluate(async () => { const x = await window.wordcraft.docInspect({ text: true }); return { blocks: x.blocks, parts: x.parts, pages: x.pages, words: x.words, sections: x.sections }; });
   let wc, wd;
-  for (let i = 0; i < 100; i++) { [wc, wd] = await Promise.all([whole(c), whole(d)]); if (wc.blocks.length === wd.blocks.length) break; await sleep(200); }
+  [wc, wd] = await Promise.all([whole(c), whole(d)]);
   const differing = wc.blocks.map((x, i) => (JSON.stringify(x) === JSON.stringify(wd.blocks[i]) ? null : i)).filter((i) => i !== null);
-  check('a joiner of the sample document has the same body blocks, styles and lists by name', differing.length === 0 && wc.blocks.length === wd.blocks.length, { blocks: [wc.blocks.length, wd.blocks.length], differing: differing.slice(0, 10), first: differing.length ? [wc.blocks[differing[0]], wd.blocks[differing[0]]] : undefined });
+  check('a joiner of the sample document has the same body blocks', differing.length === 0 && wc.blocks.length === wd.blocks.length, { blocks: [wc.blocks.length, wd.blocks.length], differing: differing.slice(0, 10), first: differing.length ? [wc.blocks[differing[0]], wd.blocks[differing[0]]] : undefined });
   check('and the same pages, headers and footers, and sections', wc.pages === wd.pages && JSON.stringify(wc.parts) === JSON.stringify(wd.parts) && JSON.stringify(wc.sections) === JSON.stringify(wd.sections), { pages: [wc.pages, wd.pages], parts: [wc.parts.length, wd.parts.length], partsC: wc.parts.map((p) => p.kind), partsD: wd.parts.map((p) => p.kind) });
   await c.bringToFront();
   await c.screenshot({ path: join(OUT, 'sample-owner.png') });
