@@ -1,0 +1,197 @@
+//! SPIKE (mesh-spike): two sessions kept the same through `collab.pull` and `collab.apply`.
+
+use serde_json::{Value, json};
+use wordcraft_doc::{Pos, StoryRef};
+
+use crate::Session;
+
+fn run(s: &mut Session, id: &str, v: Value) -> Value {
+    s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e}"))
+}
+
+fn texts(s: &Session) -> Vec<String> {
+    s.doc.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect()
+}
+
+fn ids(s: &mut Session) -> Vec<String> {
+    let out = run(s, "collab.pull", json!({}));
+    assert_eq!(out["ops"], json!([]), "nothing left to send");
+    serde_json::from_value(out["order"].clone()).unwrap()
+}
+
+fn caret(s: &mut Session, block: usize, off: usize) {
+    run(s, "caret.set", json!({"pos": {"story": "body", "path": [block], "off": off}}));
+}
+
+/// What `from` changed goes to `to`, as a host would carry it. Returns how many changes went.
+fn ship(from: &mut Session, to: &mut Session) -> usize {
+    let out = run(from, "collab.pull", json!({}));
+    let mut ops: Vec<Value> = HELD.with(|h| std::mem::take(&mut *h.borrow_mut()));
+    ops.extend(out["ops"].as_array().cloned().unwrap_or_default());
+    run(to, "collab.apply", json!({"ops": ops}));
+    ops.len()
+}
+
+/// `a` with the lines given, and `b` joined to it holding the same blocks under the same ids.
+fn pair(lines: &[&str]) -> (Session, Session) {
+    let mut a = Session::new(wordcraft_doc::Document::new());
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            run(&mut a, "text.newParagraph", json!({}));
+        }
+        run(&mut a, "text.insert", json!({"text": line}));
+    }
+    let mut b = Session::new(wordcraft_doc::Document::new());
+    let own = run(&mut b, "collab.pull", json!({"site": "b"}));
+    let all = run(&mut a, "collab.pull", json!({"site": "a", "all": true}));
+    let mut ops = Vec::new();
+    let mut after = Value::Null;
+    for entry in all["blocks"].as_array().unwrap() {
+        ops.push(json!({"op": "insert", "id": entry["id"], "after": after, "block": entry["block"]}));
+        after = entry["id"].clone();
+    }
+    for id in own["order"].as_array().unwrap() {
+        ops.push(json!({"op": "delete", "id": id}));
+    }
+    run(&mut b, "collab.apply", json!({"ops": ops}));
+    assert_eq!(texts(&a), texts(&b), "joined");
+    assert_eq!(ids(&mut a), ids(&mut b), "joined under the same ids");
+    assert!(!b.can_undo(), "joining is not a step to undo");
+    (a, b)
+}
+
+#[test]
+fn edits_in_different_paragraphs_reach_both() {
+    let (mut a, mut b) = pair(&["Alpha", "Beta"]);
+    caret(&mut a, 0, 5);
+    run(&mut a, "text.insert", json!({"text": " by A"}));
+    caret(&mut b, 1, 4);
+    run(&mut b, "text.insert", json!({"text": " by B"}));
+    assert_eq!(ship(&mut a, &mut b), 1, "one paragraph changed, one change sent");
+    ship(&mut b, &mut a);
+    assert_eq!(texts(&a), ["Alpha by A", "Beta by B"]);
+    assert_eq!(texts(&a), texts(&b));
+    assert_eq!(ids(&mut a), ids(&mut b));
+}
+
+#[test]
+fn an_edited_paragraph_keeps_its_id_and_a_split_makes_one_new() {
+    let (mut a, _b) = pair(&["Alpha", "Beta"]);
+    let before = ids(&mut a);
+    caret(&mut a, 0, 3);
+    run(&mut a, "text.newParagraph", json!({}));
+    let out = run(&mut a, "collab.pull", json!({}));
+    let order: Vec<String> = serde_json::from_value(out["order"].clone()).unwrap();
+    assert_eq!(texts(&a), ["Alp", "ha", "Beta"]);
+    assert_eq!(order.len(), 3);
+    assert_eq!(order.first(), before.first(), "the longer half, here the head, keeps the paragraph's id");
+    assert_eq!(order.get(2), before.get(1), "the paragraph after is untouched");
+    let kinds: Vec<&str> = out["ops"].as_array().unwrap().iter().map(|o| o["op"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["set", "insert"]);
+}
+
+#[test]
+fn the_caret_stays_in_its_paragraph_when_someone_adds_one_above() {
+    let (mut a, mut b) = pair(&["Alpha", "Beta"]);
+    caret(&mut b, 1, 3);
+    caret(&mut a, 0, 0);
+    run(&mut a, "text.newParagraph", json!({}));
+    caret(&mut a, 0, 0);
+    run(&mut a, "text.insert", json!({"text": "Top"}));
+    ship(&mut a, &mut b);
+    assert_eq!(texts(&b), ["Top", "Alpha", "Beta"]);
+    assert_eq!(b.sel.focus, Pos::body(2, 3), "still after `Bet`");
+    assert!(b.sel.is_collapsed());
+    run(&mut b, "text.insert", json!({"text": "!"}));
+    assert_eq!(texts(&b), ["Top", "Alpha", "Bet!a"]);
+    ship(&mut b, &mut a);
+    assert_eq!(texts(&a), texts(&b));
+}
+
+#[test]
+fn the_caret_survives_someone_changing_or_removing_its_paragraph() {
+    let (mut a, mut b) = pair(&["Alpha", "Beta", "Gamma"]);
+    caret(&mut b, 1, 4);
+    caret(&mut a, 1, 0);
+    run(&mut a, "select.range", json!({"anchor": {"story": "body", "path": [1], "off": 1}, "focus": {"story": "body", "path": [1], "off": 4}}));
+    run(&mut a, "text.delete", json!({}));
+    ship(&mut a, &mut b);
+    assert_eq!(texts(&b), ["Alpha", "B", "Gamma"]);
+    assert_eq!(b.sel.focus, Pos::body(1, 1), "clamped to the shorter paragraph");
+    run(&mut a, "select.range", json!({"anchor": {"story": "body", "path": [0], "off": 5}, "focus": {"story": "body", "path": [1], "off": 1}}));
+    run(&mut a, "text.delete", json!({}));
+    ship(&mut a, &mut b);
+    assert_eq!(texts(&a), ["Alpha", "Gamma"]);
+    assert_eq!(texts(&b), texts(&a));
+    assert_eq!(b.sel.focus.story, StoryRef::Body);
+    run(&mut b, "text.insert", json!({"text": "?"}));
+    ship(&mut b, &mut a);
+    assert_eq!(texts(&a), texts(&b));
+}
+
+#[test]
+fn undo_takes_back_only_this_persons_edit() {
+    let (mut a, mut b) = pair(&["Alpha", "Beta"]);
+    caret(&mut b, 1, 4);
+    run(&mut b, "text.insert", json!({"text": "X"}));
+    ship(&mut b, &mut a);
+    caret(&mut a, 0, 5);
+    run(&mut a, "text.insert", json!({"text": " more"}));
+    caret(&mut a, 1, 5);
+    run(&mut a, "text.newParagraph", json!({}));
+    run(&mut a, "text.insert", json!({"text": "Gamma"}));
+    ship(&mut a, &mut b);
+    assert_eq!(texts(&b), ["Alpha more", "BetaX", "Gamma"]);
+    assert!(b.can_undo(), "their changes left B's own step in place");
+    run(&mut b, "edit.undo", json!({}));
+    assert_eq!(texts(&b), ["Alpha more", "Beta", "Gamma"], "B's X is gone; A's words and paragraph stay");
+    assert!(!b.can_undo(), "their changes added no step to B's undo");
+    assert_eq!(ship(&mut b, &mut a), 1, "the undo is one changed paragraph");
+    assert_eq!(texts(&a), texts(&b));
+    run(&mut b, "edit.redo", json!({}));
+    assert_eq!(texts(&b), ["Alpha more", "BetaX", "Gamma"], "redo keeps A's changes too");
+    ship(&mut b, &mut a);
+    assert_eq!(texts(&a), texts(&b));
+    assert_eq!(ids(&mut a), ids(&mut b));
+}
+
+#[test]
+fn formatting_and_a_table_cross_whole() {
+    let (mut a, mut b) = pair(&["Alpha", "Beta"]);
+    run(&mut a, "select.range", json!({"anchor": {"story": "body", "path": [0], "off": 0}, "focus": {"story": "body", "path": [0], "off": 5}}));
+    run(&mut a, "format.bold", json!({}));
+    caret(&mut a, 1, 4);
+    run(&mut a, "insert.table", json!({"rows": 2, "cols": 2}));
+    ship(&mut a, &mut b);
+    assert_eq!(a.doc.body, b.doc.body, "the same blocks, formatting and table included");
+    assert_eq!(ids(&mut a), ids(&mut b));
+}
+
+#[test]
+fn a_paragraph_split_at_its_start_keeps_its_id_with_its_words() {
+    let (mut a, mut b) = pair(&["Alpha", "Beta"]);
+    let before = ids(&mut a);
+    caret(&mut b, 0, 3);
+    caret(&mut a, 0, 0);
+    run(&mut a, "text.newParagraph", json!({}));
+    caret(&mut a, 0, 0);
+    run(&mut a, "text.insert", json!({"text": "Top"}));
+    let after = ids_after(&mut a);
+    assert_eq!(after.get(1), before.first(), "`Alpha` is the paragraph it was");
+    ship(&mut a, &mut b);
+    assert_eq!(texts(&b), ["Top", "Alpha", "Beta"]);
+    assert_eq!(b.sel.focus, Pos::body(1, 3), "B's caret is still after `Alp`");
+}
+
+fn ids_after(s: &mut Session) -> Vec<String> {
+    // Read-only: the order as of the last pull plus what a pull now would add is what `ids` gives,
+    // but `ids` insists nothing is waiting, so the waiting changes are kept for the next `ship`.
+    let out = run(s, "collab.pull", json!({}));
+    let ops = out["ops"].as_array().cloned().unwrap_or_default();
+    HELD.with(|h| h.borrow_mut().extend(ops));
+    serde_json::from_value(out["order"].clone()).unwrap()
+}
+
+thread_local! {
+    static HELD: std::cell::RefCell<Vec<Value>> = const { std::cell::RefCell::new(Vec::new()) };
+}

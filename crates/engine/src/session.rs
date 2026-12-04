@@ -10,6 +10,7 @@ use wordcraft_layout::{DocLayout, LayoutCache, LayoutOptions, ViewMode};
 
 use crate::{CmdError, ImeEditOutcome, Registry};
 
+mod collab;
 mod documents;
 mod views;
 pub use documents::{DocInfo, DocState};
