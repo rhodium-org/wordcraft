@@ -168,6 +168,13 @@ try {
   await sleep(500);
   r = await same(a, b, (t) => t[1].startsWith('B-then A-first '));
   check('Undo of typing someone has since changed asks them; refused, nothing changes', undone.done === false && r.ok, { undone, asked: await b.evaluate(() => window.__asked) });
+  // The same Undo from the keyboard, past the relay: the engine itself refuses it.
+  await a.bringToFront();
+  await a.focus('#wordcraft_canvas');
+  await a.keyboard.down('Control'); await a.keyboard.press('z'); await a.keyboard.up('Control');
+  await sleep(800);
+  r = await same(a, b, (t) => t[1].startsWith('B-then A-first '));
+  check('Ctrl+Z on the keyboard is refused too', r.ok, { a: r.a?.texts[1], b: r.b?.texts[1] });
   await b.evaluate(() => window.mesh.onAsk(async () => true));
   undone = await a.evaluate(() => window.mesh.undo());
   r = await same(a, b, (t) => !t[1].includes('A-first') && !t[1].includes('B-then'));
@@ -189,6 +196,40 @@ try {
   const differing = wc.blocks.map((x, i) => (JSON.stringify(x) === JSON.stringify(wd.blocks[i]) ? null : i)).filter((i) => i !== null);
   check('a joiner of the sample document has the same body blocks', differing.length === 0 && wc.blocks.length === wd.blocks.length, { blocks: [wc.blocks.length, wd.blocks.length], differing: differing.slice(0, 10), first: differing.length ? [wc.blocks[differing[0]], wd.blocks[differing[0]]] : undefined });
   check('and the same pages, headers and footers, and sections', wc.pages === wd.pages && JSON.stringify(wc.parts) === JSON.stringify(wd.parts) && JSON.stringify(wc.sections) === JSON.stringify(wd.sections), { pages: [wc.pages, wd.pages], parts: [wc.parts.length, wd.parts.length], partsC: wc.parts.map((p) => p.kind), partsD: wd.parts.map((p) => p.kind) });
+  // After the join the owner edits the header: document-level changes are not carried yet.
+  const header = wc.parts.find((p) => p.kind === 'header');
+  await run(c, 'caret.set', { pos: { story: { part: header.id }, path: [0], off: 0 } });
+  await run(c, 'text.insert', { text: 'EDITED ' });
+  await sleep(1500);
+  [wc, wd] = await Promise.all([whole(c), whole(d)]);
+  const hc = wc.parts.find((p) => p.kind === 'header')?.text, hd = wd.parts.find((p) => p.kind === 'header')?.text;
+  check('KNOWN GAP: a header edited after the join does not reach the joiner', hc?.startsWith('EDITED') && hc !== hd, { owner: hc, joiner: hd });
+
+  // Three people: one joins while a paragraph is diverged, and a vote of two to one adopts a version.
+  const e = await tab('e', true, 'blank', 'mesh-vote');
+  await run(e, 'text.insert', { text: 'Para' });
+  const f = await tab('f', false, 'blank', 'mesh-vote');
+  await same(e, f, (t) => t[0] === 'Para');
+  await caret(e, 0, 4);
+  await caret(f, 0, 4);
+  await Promise.all([run(e, 'text.insert', { text: ' from E' }), run(f, 'text.insert', { text: ' from F' })]);
+  await sleep(1200);
+  const g = await tab('g', false, 'blank', 'mesh-vote');
+  await sleep(2600);
+  const lg = await look(g);
+  let dg = await g.evaluate(() => window.mesh.diverged());
+  check('a third person joining while it is diverged is shown one version and told of both', lg.texts[0] === 'Para from E' && dg.length === 1 && dg[0].versions.length === 2, { shown: lg.texts, told: dg });
+  const all3 = 'Para from E and F';
+  const pid3 = await e.evaluate((id, text) => window.mesh.propose(id, text), dg[0].id, all3);
+  await f.evaluate((pid) => window.mesh.vote(pid, false), pid3);
+  await sleep(800);
+  let three = await Promise.all([e, f, g].map(look));
+  check('one for and one against, of three: not adopted', three[0].texts[0] === 'Para from E' && three[1].texts[0] === 'Para from F', { texts: three.map((x) => x.texts[0]), proposals: await g.evaluate(() => window.mesh.proposals()) });
+  await g.evaluate((pid) => window.mesh.vote(pid, true), pid3);
+  for (let i = 0; i < 100; i++) { three = await Promise.all([e, f, g].map(look)); if (three.every((x) => x.texts[0] === all3)) break; await sleep(100); }
+  const left = await Promise.all([e, f, g].map((p) => p.evaluate(() => window.mesh.diverged().length)));
+  check('two to one adopts it for all three, the one who voted against included', three.every((x) => x.texts[0] === all3) && left.every((n) => n === 0), { texts: three.map((x) => x.texts[0]), diverged: left });
+
   await c.bringToFront();
   await c.screenshot({ path: join(OUT, 'sample-owner.png') });
   await d.bringToFront();

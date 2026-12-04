@@ -246,11 +246,17 @@ fn undoing_typing_someone_has_since_changed_takes_their_change_too_and_says_so()
     assert_eq!(texts(&a), ["Theirs Alpha mine", "Beta"], "B's change to the other paragraph stays");
     // The next is A's typing in `Alpha`, which B has changed since.
     assert_eq!(run(&mut a, "collab.undoImpact", json!({}))["blocks"], json!([first]));
+    assert!(a.run("edit.undo", &json!({})).is_err(), "Undo itself refuses until they have agreed");
+    assert_eq!(texts(&a), ["Theirs Alpha mine", "Beta"]);
+    run(&mut a, "collab.grant", json!({}));
     run(&mut a, "edit.undo", json!({}));
     assert_eq!(texts(&a), ["Alpha", "Beta"], "A's typing is undone, and B's change with it");
     ship(&mut a, &mut b);
     assert_eq!(texts(&b), texts(&a));
     assert_eq!(run(&mut a, "collab.undoImpact", json!({"redo": true}))["blocks"], json!([]), "redo puts B's change back: nothing of theirs is lost");
+    run(&mut a, "edit.redo", json!({}));
+    assert_eq!(texts(&a), ["Theirs Alpha mine", "Beta"]);
+    assert!(a.run("edit.undo", &json!({})).is_err(), "and undoing it again asks again");
 }
 
 #[test]
@@ -283,3 +289,21 @@ fn the_caret_is_told_by_block_id() {
     assert_eq!(was, now, "the same block and offset, though the block is now third");
     assert_eq!(now["off"], json!(3));
 }
+
+#[test]
+fn typing_after_their_change_in_the_same_paragraph_is_a_step_of_its_own() {
+    let (mut a, mut b) = pair(&["Alpha"]);
+    caret(&mut a, 0, 5);
+    run(&mut a, "text.insert", json!({"text": " one"}));
+    ship(&mut a, &mut b);
+    caret(&mut b, 0, 0);
+    run(&mut b, "text.insert", json!({"text": "Theirs "}));
+    ship(&mut b, &mut a);
+    run(&mut a, "text.insert", json!({"text": " two"}));
+    assert_eq!(texts(&a), ["Theirs Alpha one two"]);
+    assert_eq!(run(&mut a, "collab.undoImpact", json!({}))["blocks"], json!([]), "undoing ` two` takes nothing of theirs");
+    run(&mut a, "edit.undo", json!({}));
+    assert_eq!(texts(&a), ["Theirs Alpha one"]);
+    assert!(a.run("edit.undo", &json!({})).is_err(), "the step before it is the one they changed after");
+}
+

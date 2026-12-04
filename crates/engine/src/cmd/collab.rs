@@ -32,6 +32,11 @@ struct State {
     synced: Vec<(String, Arc<Block>)>,
     /// The blocks that came from someone else, by address.
     theirs: HashSet<usize>,
+    /// Block versions an undo or redo step holds that someone else's change has since replaced
+    /// in the document: going back to one takes their change back.
+    overridden: HashSet<usize>,
+    /// What the host has agreed the next Undo or Redo may take back (see `gate`).
+    granted: Option<(bool, Vec<String>)>,
     /// Changes of this person's found while applying someone else's, for the next pull.
     pending: Vec<Value>,
 }
@@ -49,6 +54,24 @@ fn likeness(old: &Block, new: &Block) -> usize {
     let rest = a.len().min(b.len()) - head;
     let tail = a.iter().rev().zip(b.iter().rev()).take(rest).take_while(|(x, y)| x == y).count();
     1 + head + tail
+}
+
+/// Where byte `off` of `old` is in `new`: unmoved before the first difference, moved with the
+/// text after the last, and at the end of what changed when it was inside it.
+fn moved_offset(old: &str, new: &str, off: usize) -> usize {
+    let head: usize = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum();
+    if off <= head {
+        return off;
+    }
+    let room = old.len().min(new.len()) - head;
+    let mut tail = 0;
+    for (a, b) in old.chars().rev().zip(new.chars().rev()) {
+        if a != b || tail + a.len_utf8() > room {
+            break;
+        }
+        tail += a.len_utf8();
+    }
+    if off >= old.len() - tail { new.len() - (old.len() - off.min(old.len())) } else { new.len() - tail }
 }
 
 fn addr(b: &Arc<Block>) -> usize {
@@ -282,7 +305,7 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
     let mut sel = s.sel.clone();
     // Each changed block as it was here just before.
     let mut before: HashMap<String, Arc<Block>> = HashMap::new();
-    let moved = with_state(s, |state| {
+    let (moved, typed_in) = with_state(s, |state| {
         if state.site.is_empty() {
             return Err(CmdError::Failed("collab.apply: collab.pull has not been called for this document".into()));
         }
@@ -305,9 +328,22 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
         for r in &remote {
             put(state, &mut body, r, order);
         }
-        let a = find(state, &body, &mut sel.anchor, anchor);
-        let f = find(state, &body, &mut sel.focus, focus);
-        Ok(a || f)
+        // Their change in the paragraph this person is typing in ends the typing step, so what is
+        // typed next is a step of its own, undone without taking their change back.
+        let typed_in = focus.as_ref().is_some_and(|id| remote.iter().any(|r| r.id == *id));
+        let a = find(state, &body, &mut sel.anchor, anchor.clone());
+        let f = find(state, &body, &mut sel.focus, focus.clone());
+        // In a paragraph they changed, the caret keeps its place among the words that are still there.
+        for (pos, held) in [(&mut sel.anchor, &anchor), (&mut sel.focus, &focus)] {
+            if pos.path.0.len() == 1
+                && let Some(id) = held
+                && let Some(old) = before.get(id).and_then(|b| b.as_para())
+                && let Some(new) = state.index(&body, id).and_then(|i| body.get(i)).and_then(|b| b.as_para())
+            {
+                pos.off = moved_offset(&old.text, &new.text, pos.off);
+            }
+        }
+        Ok((a || f, typed_in))
     })?;
     s.collab_each_step(|doc, sel| {
         with_state_by(|state| {
@@ -322,6 +358,7 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
                     && let (Some(held), Some(old)) = (doc.body.get(i), before.get(&r.id))
                     && !(Arc::ptr_eq(held, old) || **held == **old)
                 {
+                    state.overridden.insert(addr(held));
                     continue;
                 }
                 put(state, &mut doc.body, r, order);
@@ -336,7 +373,7 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
     s.doc.body = body;
     s.doc.ensure_nonempty();
     s.sel = sel;
-    s.collab_after_remote(moved);
+    s.collab_after_remote(moved, typed_in);
     let body = s.doc.body.clone();
     with_state(s, |state| {
         // A paragraph `ensure_nonempty` added is this person's: the next pull says so.
@@ -349,26 +386,49 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
 
 /// The blocks Undo (or Redo) would change that hold someone else's change: taking the step takes
 /// their change back too, so the host asks them first.
-fn undo_impact(s: &mut Session, v: &Value) -> CmdResult {
-    let redo = v.get("redo").and_then(Value::as_bool) == Some(true);
-    let Some(step) = s.collab_step_body(redo) else { return Ok(json!({"blocks": []})) };
-    let body = s.doc.body.clone();
+fn impact(s: &Session, redo: bool) -> Vec<String> {
+    let Some(step) = s.collab_step_body(redo) else { return Vec::new() };
     with_state(s, |state| {
         let mut blocks = Vec::new();
-        for b in &body {
+        for b in &s.doc.body {
             if !state.theirs.contains(&addr(b)) {
                 continue;
             }
             let Some(id) = state.id_of(b) else { continue };
             if let Some(i) = state.index(&step, id)
                 && let Some(held) = step.get(i)
+                && state.overridden.contains(&addr(held))
                 && !(Arc::ptr_eq(held, b) || **held == **b)
             {
                 blocks.push(id.to_string());
             }
         }
-        Ok(json!({"blocks": blocks}))
+        blocks
     })
+}
+
+fn undo_impact(s: &mut Session, v: &Value) -> CmdResult {
+    Ok(json!({"blocks": impact(s, v.get("redo").and_then(Value::as_bool) == Some(true))}))
+}
+
+/// The host says the people whose changes the next Undo (or Redo) takes back have agreed.
+fn grant(s: &mut Session, v: &Value) -> CmdResult {
+    let redo = v.get("redo").and_then(Value::as_bool) == Some(true);
+    let blocks = impact(s, redo);
+    with_state(s, |state| state.granted = Some((redo, blocks.clone())));
+    Ok(json!({"blocks": blocks}))
+}
+
+/// Asked by Undo and Redo themselves, however they were reached (a key, the toolbar, a command):
+/// a step that takes back someone else's change is refused until the host has their agreement
+/// for exactly those blocks.
+pub(crate) fn gate(s: &Session, redo: bool, id: &str) -> Result<(), CmdError> {
+    let blocks = impact(s, redo);
+    let granted = with_state(s, |state| state.granted.take());
+    if blocks.is_empty() || granted == Some((redo, blocks)) {
+        return Ok(());
+    }
+    Err(CmdError::Disabled(format!("{id}: this would take back a change someone else made; they are asked first")))
 }
 
 /// Joining: the whole document someone else holds replaces this one, its blocks under their ids.
@@ -425,6 +485,9 @@ pub fn specs() -> Vec<CommandSpec> {
             .pure(),
         CommandSpec::new("collab.undoImpact", "Shared Editing: What Undo Takes Back of Theirs", "Host", undo_impact)
             .params(r#"{"redo"?: bool} → {blocks: [id]} (blocks the next Undo, or Redo, would change that hold someone else's change)"#)
+            .pure(),
+        CommandSpec::new("collab.grant", "Shared Editing: They Agreed to the Undo", "Host", grant)
+            .params(r#"{"redo"?: bool} → {blocks: [id]} (the next Undo, or Redo, may take back these blocks' changes by others)"#)
             .pure(),
         CommandSpec::new("collab.adopt", "Shared Editing: Join", "Host", adopt)
             .params(r#"{"document": the whole document as collab.pull {all} gives it, "ids": [id] (its body blocks' ids, in order), "site"?: string} → {blocks}"#)

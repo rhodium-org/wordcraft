@@ -20,7 +20,10 @@ impl Session {
 
     /// After another person's change went in: the selection is made valid, what was only true of
     /// the old block indexes is dropped, and the layout is made again. No undo step is taken.
-    pub(crate) fn collab_after_remote(&mut self, moved: bool) {
+    pub(crate) fn collab_after_remote(&mut self, moved: bool, typed_in: bool) {
+        if typed_in {
+            self.typing_open = false;
+        }
         if moved {
             self.typing = None;
             self.column = None;

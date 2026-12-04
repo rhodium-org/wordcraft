@@ -218,6 +218,7 @@ window.startMesh = (site, first, channelName = 'mesh-spike') => {
         const refused = whose.filter((w) => said.get(w) !== true);
         if (refused.length) return { done: false, asked: whose, refused };
       }
+      if (whose.length) await run('collab.grant', {});
       await run('edit.undo', {});
       await sync();
       return { done: true, asked: whose };

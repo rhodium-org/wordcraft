@@ -18,6 +18,7 @@ fn undo_to(s: &mut Session, v: &Value) -> CmdResult {
     if s.step_lifts_protection(false) {
         return Err(CmdError::Disabled("edit.undoTo: use Stop Protection to lift the document's protection".into()));
     }
+    crate::cmd::collab::gate(s, false, "edit.undoTo")?;
     let undone = s.undo_steps(n);
     let mut r = sel_result(s)?;
     if let Some(m) = r.as_object_mut() {
@@ -43,6 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
             if s.step_lifts_protection(false) {
                 return Err(CmdError::Disabled("edit.undo: use Stop Protection to lift the document's protection".into()));
             }
+            crate::cmd::collab::gate(s, false, "edit.undo")?;
             s.undo();
             sel_result(s)
         })
@@ -60,6 +62,7 @@ pub fn specs() -> Vec<CommandSpec> {
             if s.step_lifts_protection(true) {
                 return Err(CmdError::Disabled("edit.redo: use Stop Protection to lift the document's protection".into()));
             }
+            crate::cmd::collab::gate(s, true, "edit.redo")?;
             s.redo();
             sel_result(s)
         })
