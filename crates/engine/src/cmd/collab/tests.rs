@@ -450,3 +450,21 @@ fn a_style_changed_here_and_not_yet_sent_is_not_lost_to_theirs_and_undo_keeps_wh
     assert_eq!(house(&b).chr.italic, None, "B's change is undone");
     assert!(b.doc.styles.styles.iter().any(|st| st.name == "Other"), "A's style stays");
 }
+
+#[test]
+fn a_paragraph_taken_away_from_above_leaves_the_one_after_its_own_id() {
+    let (mut a, mut b) = pair(&["First", "Second paragraph", "Third"]);
+    let before = ids(&mut a);
+    // Selected from the start of the first to the start of the second, and deleted: what is
+    // left in their place has the second's words, and so the second's id.
+    run(&mut a, "select.range", json!({"anchor": {"story": "body", "path": [0], "off": 0}, "focus": {"story": "body", "path": [1], "off": 0}}));
+    run(&mut a, "text.delete", json!({}));
+    assert_eq!(texts(&a), ["Second paragraph", "Third"]);
+    let out = run(&mut a, "collab.pull", json!({}));
+    let order: Vec<String> = serde_json::from_value(out["order"].clone()).unwrap();
+    assert_eq!(order, before[1..], "the second and third keep their ids, and the first's is gone");
+    assert!(out["ops"].as_array().unwrap().iter().any(|o| o["op"] == "delete" && o["id"] == json!(before[0])));
+    run(&mut b, "collab.apply", json!({"ops": out["ops"], "order": out["order"]}));
+    assert_eq!(texts(&b), texts(&a));
+    assert_eq!(ids(&mut b), order);
+}

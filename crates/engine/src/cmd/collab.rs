@@ -152,21 +152,41 @@ impl State {
                 (Some(f), Some(t)) if f <= t => synced.get(f..t).unwrap_or(&[]).iter().filter(|(id, _)| !used.contains(id)).cloned().collect(),
                 _ => Vec::new(),
             };
-            // Each goes to the new block most like it, in order: a paragraph split in two leaves
-            // its id with the half that holds more of its words, wherever the split was.
-            let mut from_at = start;
-            for (id, old) in free {
-                let mut best: Option<(usize, usize)> = None;
-                for at in from_at..i {
-                    let score = body.get(at).map_or(0, |b| likeness(&old, b));
-                    if best.is_none_or(|(_, s)| score > s) {
-                        best = Some((at, score));
+            // Old and new are paired in order so that the pairs are, together, as alike as can
+            // be: a paragraph split in two leaves its id with the half that holds more of its
+            // words, and two paragraphs made one leave it the id of the one whose words it has.
+            let (m, n) = (free.len(), i - start);
+            if m.saturating_mul(n) > 40_000 {
+                // Too many to weigh (a whole document replaced): in order, one for one.
+                given.extend(free.into_iter().take(n).enumerate().map(|(k, (id, _))| (start + k, id)));
+            } else {
+                let score: Vec<Vec<usize>> = free.iter().map(|(_, old)| (start..i).map(|at| body.get(at).map_or(0, |b| likeness(old, b))).collect()).collect();
+                let cell = |t: &[Vec<usize>], a: usize, b: usize| t.get(a).and_then(|r| r.get(b)).copied().unwrap_or(0);
+                let mut best = vec![vec![0usize; n + 1]; m + 1];
+                for a in 1..=m {
+                    for b in 1..=n {
+                        let v = (cell(&best, a - 1, b - 1) + cell(&score, a - 1, b - 1)).max(cell(&best, a - 1, b)).max(cell(&best, a, b - 1));
+                        if let Some(c) = best.get_mut(a).and_then(|r| r.get_mut(b)) {
+                            *c = v;
+                        }
                     }
                 }
-                let Some((at, _)) = best else { break };
-                used.insert(id.clone());
-                given.push((at, id));
-                from_at = at + 1;
+                let (mut a, mut b) = (m, n);
+                while a > 0 && b > 0 {
+                    let here = cell(&best, a, b);
+                    if here == cell(&best, a - 1, b) {
+                        a -= 1;
+                    } else if here == cell(&best, a, b - 1) {
+                        b -= 1;
+                    } else {
+                        if let Some((id, _)) = free.get(a - 1) {
+                            used.insert(id.clone());
+                            given.push((start + b - 1, id.clone()));
+                        }
+                        a -= 1;
+                        b -= 1;
+                    }
+                }
             }
         }
         for (at, id) in given {
