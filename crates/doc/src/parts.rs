@@ -2,10 +2,29 @@ use super::block::Blocks;
 use super::position::Pos;
 use super::{Deserialize, Serialize, props};
 
+thread_local! {
+    /// SPIKE (mesh-spike): the ids [`free_id`] may give while a command of a shared document
+    /// runs, set by the engine around each command (see [`set_id_range`]).
+    static ID_RANGE: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The ids [`free_id`] gives from now on, on this thread: from the first up to, not including,
+/// the second; `None` for any id, as for a document one person writes alone. Returns what was set before.
+pub fn set_id_range(range: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    ID_RANGE.with(|r| r.replace(range))
+}
+
 /// A free id, `min` or more, for something new (a part, a list, a comment): one past `largest`, the
 /// largest id in use, so ids keep growing; once that would pass `u32::MAX` (a file can use any id),
 /// the lowest one `used` (every id in use) doesn't hold. `None` when every id from `min` up is taken.
 pub fn free_id(largest: Option<u32>, used: impl Iterator<Item = u32>, min: u32) -> Option<u32> {
+    if let Some((low, end)) = ID_RANGE.with(std::cell::Cell::get) {
+        // Shared editing: only ids of this person's own range, one past the largest of them in
+        // use, so two people who each make something new at once never give it the same id.
+        let low = low.max(min);
+        let next = used.filter(|i| (low..end).contains(i)).max().map_or(Some(low), |m| m.checked_add(1));
+        return next.filter(|n| *n < end);
+    }
     let Some(largest) = largest else { return Some(min) };
     if let Some(next) = largest.checked_add(1) {
         return Some(next.max(min));

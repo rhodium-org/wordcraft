@@ -53,7 +53,8 @@ fn pair(lines: &[&str]) -> (Session, Session) {
     for id in own["order"].as_array().unwrap() {
         ops.push(json!({"op": "delete", "id": id}));
     }
-    run(&mut b, "collab.apply", json!({"ops": ops}));
+    run(&mut b, "collab.apply", json!({"ops": ops, "doc": all["doc"], "docAll": true}));
+    assert_eq!(a.doc, b.doc, "joined, styles and all");
     assert_eq!(texts(&a), texts(&b), "joined");
     assert_eq!(ids(&mut a), ids(&mut b), "joined under the same ids");
     assert!(!b.can_undo(), "joining is not a step to undo");
@@ -379,4 +380,47 @@ fn reviewed_words_changed_either_side_of_a_formatted_word_leave_it_formatted() {
     assert_eq!(same["block"], base, "the same words change nothing");
     let all = run(&mut s, "collab.retext", json!({"block": base, "text": "Wholly other"}));
     assert_eq!(all["block"]["text"], json!("Wholly other"));
+}
+
+#[test]
+fn undo_does_not_take_back_a_style_someone_else_changed() {
+    let (mut a, mut b) = pair(&["One", "Two"]);
+    caret(&mut b, 1, 3);
+    run(&mut b, "text.insert", json!({"text": " more"}));
+    run(&mut a, "styles.create", json!({"name": "House"}));
+    let out = run(&mut a, "collab.pull", json!({}));
+    assert!(out["doc"].as_array().is_some_and(|d| d.iter().any(|op| op["key"] == "style:House")), "the new style is what changed: {}", out["doc"]);
+    run(&mut b, "collab.apply", json!({"ops": [], "doc": out["doc"]}));
+    assert!(b.doc.styles.styles.iter().any(|s| s.name == "House"));
+    run(&mut b, "edit.undo", json!({}));
+    assert_eq!(texts(&b), ["One", "Two"], "their own typing is undone");
+    assert!(b.doc.styles.styles.iter().any(|s| s.name == "House"), "the other person's style stays");
+    assert!(a.doc.styles == b.doc.styles, "both have one style sheet");
+    assert_eq!(run(&mut b, "collab.pull", json!({}))["doc"], json!([]), "and nothing of it is sent back");
+}
+
+#[test]
+fn new_ids_come_from_this_persons_own_range() {
+    let mut a = Session::new(wordcraft_doc::Document::new());
+    run(&mut a, "collab.pull", json!({"site": "a", "slot": 3}));
+    run(&mut a, "text.insert", json!({"text": "One"}));
+    run(&mut a, "para.numbering", json!({}));
+    run(&mut a, "references.footnote", json!({"text": "note"}));
+    let range = (3u32 << 16)..(4u32 << 16);
+    assert!(a.doc.numbering.nums.iter().all(|n| range.contains(&n.id)), "{:?}", a.doc.numbering.nums.iter().map(|n| n.id).collect::<Vec<_>>());
+    assert!(a.doc.parts.keys().all(|id| range.contains(id)), "{:?}", a.doc.parts.keys().collect::<Vec<_>>());
+    // A document nobody shares takes ids as before.
+    let mut alone = Session::new(wordcraft_doc::Document::new());
+    run(&mut alone, "text.insert", json!({"text": "One"}));
+    run(&mut alone, "para.numbering", json!({}));
+    assert!(alone.doc.numbering.nums.iter().all(|n| n.id < 100));
+}
+
+#[test]
+fn joining_a_document_that_has_sent_no_styles_yet_leaves_the_joiners_own() {
+    let mut b = Session::new(wordcraft_doc::Document::new());
+    run(&mut b, "collab.pull", json!({"site": "b"}));
+    let had = b.doc.styles.styles.len();
+    run(&mut b, "collab.apply", json!({"ops": [], "doc": [], "docAll": true}));
+    assert_eq!(b.doc.styles.styles.len(), had);
 }

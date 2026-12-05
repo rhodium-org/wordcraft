@@ -9,8 +9,9 @@
 //! selection with its block and taking no undo step.
 //!
 //! Who wins when two people change one block, and in what order blocks sit, is decided outside
-//! the engine (a CRDT the host holds). Not covered: headers, notes, comments, styles, numbering,
-//! sections, tracked-change indexes, and blocks inside table cells (a table is one block).
+//! the engine (a CRDT the host holds). Styles, lists, headers, notes, comments and settings go as
+//! whole entries (see `rest`); one changed by two people at once is one person's, not both.
+//! Not covered: pictures, and blocks inside table cells (a table is one block).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -39,6 +40,27 @@ struct State {
     granted: Option<(bool, Vec<String>)>,
     /// Changes of this person's found while applying someone else's, for the next pull.
     pending: Vec<Value>,
+    /// Which range of ids this person's new lists, parts and comments take (see `rest`).
+    slot: u32,
+    /// Everything but the body, as entries, as the others have it too.
+    rest: std::collections::BTreeMap<String, Value>,
+    /// The place of each style and list among the others.
+    rank: std::collections::BTreeMap<String, u64>,
+    seen: Option<rest::Seen>,
+}
+
+/// While it lives, new ids come from the range of the person whose document the command runs in.
+pub(crate) struct Ids(Option<(u32, u32)>);
+
+pub(crate) fn ids(s: &Session) -> Ids {
+    let range = STATES.with(|all| all.borrow().get(&s.document_id()).filter(|st| !st.site.is_empty()).map(|st| (st.slot << 16, (st.slot + 1) << 16)));
+    Ids(wordcraft_doc::set_id_range(range))
+}
+
+impl Drop for Ids {
+    fn drop(&mut self) {
+        wordcraft_doc::set_id_range(self.0);
+    }
 }
 
 thread_local! {
@@ -253,6 +275,7 @@ fn with_state<T>(s: &Session, f: impl FnOnce(&mut State) -> T) -> T {
 fn pull(s: &mut Session, v: &Value) -> CmdResult {
     let body = s.doc.body.clone();
     let s_focus = s.sel.focus.clone();
+    let whole = &s.doc;
     // The whole document, for someone joining: styles, numbering, headers, footers, notes, settings.
     let document = (v.get("all").and_then(Value::as_bool) == Some(true)).then(|| serde_json::to_value(&s.doc).unwrap_or(Value::Null));
     with_state(s, |state| {
@@ -263,12 +286,16 @@ fn pull(s: &mut Session, v: &Value) -> CmdResult {
             }
             state.site = site.to_string();
         }
+        if let Some(slot) = v.get("slot").and_then(Value::as_u64) {
+            state.slot = (slot as u32).min(0x7FFF);
+        }
+        let rest = state.pull_rest(whole);
         let mut ops = std::mem::take(&mut state.pending);
         ops.extend(state.diff(&body));
         let order: Vec<&str> = state.synced.iter().map(|(id, _)| id.as_str()).collect();
         // Where this person is, by block id, so it means the same in everyone's document.
         let caret = hold(state, &body, &s_focus).map(|id| json!({"id": id, "off": s_focus.off}));
-        let mut out = json!({"site": state.site, "ops": ops, "order": order, "caret": caret});
+        let mut out = json!({"site": state.site, "ops": ops, "order": order, "caret": caret, "doc": rest});
         if v.get("all").and_then(Value::as_bool) == Some(true) {
             let blocks: Vec<Value> =
                 state.synced.iter().map(|(id, b)| json!({"id": id, "block": serde_json::to_value(&**b).unwrap_or(Value::Null)})).collect();
@@ -301,6 +328,41 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
     }
     let order: Option<Vec<String>> = v.get("order").and_then(|o| serde_json::from_value(o.clone()).ok());
     let order = order.as_deref();
+    // What they changed outside the body goes in first, so no block of theirs names a style, a
+    // list or a note that is not here yet. It goes into every undo step too: Undo never takes
+    // back someone else's style or header.
+    let mut rest = rest::parse(v)?;
+    let all = v.get("docAll").and_then(Value::as_bool) == Some(true);
+    if !rest.is_empty() || all {
+        let rank = with_state(s, |state| {
+            if let Some(slot) = v.get("slot").and_then(Value::as_u64) {
+                state.slot = (slot as u32).min(0x7FFF);
+            }
+            state.take_rest(&s.doc, &mut rest, all);
+            state.rank.clone()
+        });
+        let (old_styles, old_lists) = (s.doc.styles.clone(), s.doc.numbering.clone());
+        let mut doc = s.doc.clone();
+        rest::patch_styles(&mut doc.styles, &rest, &rank)?;
+        rest::patch_lists(&mut doc.numbering, &rest, &rank)?;
+        rest::patch_other(&mut doc, &rest)?;
+        let (styles, lists) = (doc.styles.clone(), doc.numbering.clone());
+        s.doc = doc;
+        s.collab_each_step(|doc, _| {
+            // A step that shares the style sheet goes on sharing it.
+            if Arc::ptr_eq(&doc.styles, &old_styles) {
+                doc.styles = styles.clone();
+            } else {
+                let _ = rest::patch_styles(&mut doc.styles, &rest, &rank);
+            }
+            if Arc::ptr_eq(&doc.numbering, &old_lists) {
+                doc.numbering = lists.clone();
+            } else {
+                let _ = rest::patch_lists(&mut doc.numbering, &rest, &rank);
+            }
+            let _ = rest::patch_other(doc, &rest);
+        });
+    }
     let mut body = s.doc.body.clone();
     let mut sel = s.sel.clone();
     // Each changed block as it was here just before.
@@ -648,11 +710,11 @@ fn apply_cmd(s: &mut Session, v: &Value) -> CmdResult {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("collab.pull", "Shared Editing: My Changes", "Host", pull)
-            .params(r#"{"site"?: string (this person's id prefix; needed on the first call), "all"?: bool} → {site, ops: [{op: "set"|"insert"|"delete", id, after?, block?}], order: [id], caret: {id, off} | null, blocks?: [{id, block}], document?}"#)
+            .params(r#"{"site"?: string (this person's id prefix; needed on the first call), "slot"?: number (this person's range of new ids), "all"?: bool} → {site, doc: [{key, value | null, at?}], ops: [{op: "set"|"insert"|"delete", id, after?, block?}], order: [id], caret: {id, off} | null, blocks?: [{id, block}], document?}"#)
             .pure(),
         // Not `pure` in truth: it changes the document, but takes no undo step of its own.
         CommandSpec::new("collab.apply", "Shared Editing: Their Changes", "Host", apply_cmd)
-            .params(r#"{"ops": [{op: "set"|"insert"|"delete", id, after?: id, before?: id, block?}], "order"?: [id] (every block in everyone's order; places an insert where its neighbours are missing)} → {applied}"#)
+            .params(r#"{"ops": [{op: "set"|"insert"|"delete", id, after?: id, before?: id, block?}], "order"?: [id] (every block in everyone's order; places an insert where its neighbours are missing), "doc"?: [{key, value | null, at?}] (styles, lists, parts and settings as collab.pull gives them), "docAll"?: bool (joining: what is here and not in `doc` goes), "slot"?: number} → {applied}"#)
             .pure(),
         CommandSpec::new("collab.undoImpact", "Shared Editing: What Undo Takes Back of Theirs", "Host", undo_impact)
             .params(r#"{"redo"?: bool} → {blocks: [id]} (blocks the next Undo, or Redo, would change that hold someone else's change)"#)
@@ -672,5 +734,6 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+mod rest;
 #[cfg(test)]
 mod tests;
