@@ -723,7 +723,7 @@ fn apply_cmd(s: &mut Session, v: &Value) -> CmdResult {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("collab.pull", "Shared Editing: My Changes", "Host", pull)
-            .params(r#"{"site"?: string (this person's id prefix; needed on the first call), "all"?: bool} → {site, doc: [{key, value | null, at?}], ops: [{op: "set"|"insert"|"delete", id, after?, block?}], order: [id], caret: {id, off} | null, blocks?: [{id, block}], document?}"#)
+            .params(r#"{"site"?: string (begins every id this person gives a paragraph, a list, a note or a comment; needed on the first call, and never to be used again by another session, this person's own later ones included), "all"?: bool} → {site, doc: [{key, value | null, at?}], ops: [{op: "set"|"insert"|"delete", id, after?, block?}], order: [id], caret: {id, off} | null, blocks?: [{id, block}], document?}"#)
             .pure(),
         // Not `pure` in truth: it changes the document, but takes no undo step of its own.
         CommandSpec::new("collab.apply", "Shared Editing: Their Changes", "Host", apply_cmd)

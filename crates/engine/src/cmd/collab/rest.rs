@@ -111,7 +111,7 @@ impl State {
 
     /// Entries as they arrived, and the places of styles and lists, by this person's own
     /// numbers: what the `patch_` functions are given, for the document and every undo step.
-    pub(super) fn own(&mut self, ops: &[Op]) -> Result<(Vec<Op>, BTreeMap<String, u64>), CmdError> {
+    pub(super) fn own(&mut self, ops: &[Op]) -> Result<(Vec<Op>, Places), CmdError> {
         let names = &mut self.names;
         let bad = |key: &str, e: String| CmdError::Params(format!("collab.apply: {key}: {e}"));
         let mut out = Vec::with_capacity(ops.len());
@@ -148,8 +148,8 @@ impl State {
             .rank
             .iter()
             .map(|(key, at)| match kind(key) {
-                Some((g, k, name)) => (format!("{g}:{}", names.number_of(k, name)), *at),
-                None => (key.clone(), *at),
+                Some((g, k, name)) => (format!("{g}:{}", names.number_of(k, name)), (*at, key.clone())),
+                None => (key.clone(), (*at, key.clone())),
             })
             .collect();
         Ok((out, rank))
@@ -280,12 +280,17 @@ fn read<T: serde::de::DeserializeOwned>(key: &str, v: &Value) -> Result<T, CmdEr
     serde_json::from_value(v.clone()).map_err(|e| CmdError::Params(format!("collab.apply: {key}: {e}")))
 }
 
-/// By place, then by key; what has no place yet (this person's, not yet pulled) stays last.
-fn sort<T>(list: &mut [T], key: impl Fn(&T) -> String, rank: &BTreeMap<String, u64>) {
+/// The place of each style and list, by this person's key for it, and the key everyone knows
+/// it by: two given the same place at once are in the same order for everyone.
+pub(super) type Places = BTreeMap<String, (u64, String)>;
+
+/// By place, then by the key everyone knows it by; what has no place yet (this person's, not
+/// yet pulled) stays last.
+fn sort<T>(list: &mut [T], key: impl Fn(&T) -> String, rank: &Places) {
     list.sort_by(|a, b| {
         let (ka, kb) = (key(a), key(b));
         match (rank.get(&ka), rank.get(&kb)) {
-            (Some(x), Some(y)) => x.cmp(y).then(ka.cmp(&kb)),
+            (Some(x), Some(y)) => x.cmp(y),
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
             (None, None) => Ordering::Equal,
@@ -304,7 +309,7 @@ fn put<T>(list: &mut Vec<T>, same: impl Fn(&T) -> bool, new: Option<T>) {
     }
 }
 
-pub(super) fn patch_styles(styles: &mut Arc<StyleSheet>, ops: &[Op], rank: &BTreeMap<String, u64>) -> Result<(), CmdError> {
+pub(super) fn patch_styles(styles: &mut Arc<StyleSheet>, ops: &[Op], rank: &Places) -> Result<(), CmdError> {
     if !ops.iter().any(|(k, _, _)| group(k) == STYLES) {
         return Ok(());
     }
@@ -329,7 +334,7 @@ pub(super) fn patch_styles(styles: &mut Arc<StyleSheet>, ops: &[Op], rank: &BTre
     Ok(())
 }
 
-pub(super) fn patch_lists(numbering: &mut Arc<Numbering>, ops: &[Op], rank: &BTreeMap<String, u64>) -> Result<(), CmdError> {
+pub(super) fn patch_lists(numbering: &mut Arc<Numbering>, ops: &[Op], rank: &Places) -> Result<(), CmdError> {
     if !ops.iter().any(|(k, _, _)| group(k) == LISTS) {
         return Ok(());
     }

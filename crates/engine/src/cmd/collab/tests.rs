@@ -460,6 +460,12 @@ fn two_who_each_make_a_list_and_a_note_at_once_both_keep_theirs() {
         assert_eq!(s.doc.parts.len(), 2);
         assert!(s.doc.numbering.nums.iter().all(|n| n.id < 100) && s.doc.parts.keys().all(|id| *id < 100), "numbers stay small");
     }
+    // Two lists added at once are in the same order for both.
+    let kinds = |s: &Session| {
+        let n = &s.doc.numbering;
+        n.nums.iter().map(|x| format!("{:?}", n.abstracts.iter().find(|d| d.id == x.abstract_id).unwrap().levels[0].format)).collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&a), kinds(&b));
     // Holding the same under different numbers, neither has anything to send.
     for s in [&mut a, &mut b] {
         let out = run(s, "collab.pull", json!({}));
@@ -510,8 +516,24 @@ fn nothing_leaves_with_this_persons_numbers_in_it() {
     run(&mut a, "insert.closeHeader", json!({}));
     run(&mut a, "select.all", json!({}));
     run(&mut a, "review.newComment", json!({"text": "a comment"}));
+    // And the places a number is held that no command above reaches: a style in a list, a
+    // reply to a comment, a section's header named inside a paragraph, a list inside a table.
+    run(&mut a, "caret.docEnd", json!({}));
+    run(&mut a, "insert.table", json!({"rows": 1, "cols": 1}));
     let shift = |id: u32| id + 48_211;
     let mut doc = a.doc.clone();
+    {
+        let list = doc.numbering.nums[0].id;
+        std::sync::Arc::make_mut(&mut doc.styles).styles[0].para.numbering = Some(wordcraft_doc::props::NumRef { num: list, level: 0 });
+        let (first, comment) = doc.comments.iter().next().map(|(id, c)| (*id, c.clone())).expect("a comment");
+        doc.comments.insert(first + 1, wordcraft_doc::Comment { parent: Some(first), ..comment });
+        let section = doc.last_section.clone();
+        let table = doc.body.iter().position(|b| b.as_table().is_some()).expect("a table");
+        let wordcraft_doc::Block::Table(t) = std::sync::Arc::make_mut(&mut doc.body[table]) else { unreachable!() };
+        let wordcraft_doc::Block::Para(inner) = std::sync::Arc::make_mut(&mut t.rows[0].cells[0].blocks[0]) else { unreachable!() };
+        inner.props.numbering = Some(wordcraft_doc::props::NumRef { num: list, level: 0 });
+        inner.section = Some(Box::new(section));
+    }
     {
         use wordcraft_doc::shared_ids::{IdKind, Ids};
         let mut f = |_: IdKind, id: &mut u32| *id = shift(*id);
@@ -519,6 +541,7 @@ fn nothing_leaves_with_this_persons_numbers_in_it() {
         doc.last_section.ids(&mut f);
         doc.parts = std::mem::take(&mut doc.parts).into_iter().map(|(id, mut p)| (shift(id), { p.ids(&mut f); p })).collect();
         doc.comments = std::mem::take(&mut doc.comments).into_iter().map(|(id, mut c)| (shift(id), { c.ids(&mut f); c })).collect();
+        std::sync::Arc::make_mut(&mut doc.styles).styles.iter_mut().for_each(|x| x.ids(&mut f));
         let lists = std::sync::Arc::make_mut(&mut doc.numbering);
         lists.abstracts.iter_mut().for_each(|x| x.ids(&mut f));
         lists.nums.iter_mut().for_each(|x| x.ids(&mut f));
@@ -535,8 +558,23 @@ fn nothing_leaves_with_this_persons_numbers_in_it() {
     // And someone who joins has it whole, under numbers of their own choosing or not.
     let b = join(&mut a);
     assert_eq!(seen(&a), seen(&b));
-    assert_eq!(a.doc.comments.len(), b.doc.comments.len());
-    assert_eq!(a.doc, b.doc);
+    // Numbers far above the joiner's own are not taken: theirs are small, and name the same things.
+    let d = &b.doc;
+    let list = d.numbering.nums.first().expect("the list").id;
+    assert!(list < 100 && d.parts.keys().all(|id| *id < 100) && d.comments.keys().all(|id| *id < 100));
+    assert!(d.numbering.abstracts.iter().any(|x| x.id == d.numbering.nums[0].abstract_id), "the list's definition");
+    assert_eq!(d.styles.styles[0].para.numbering.map(|n| n.num), Some(list), "the style in the list");
+    assert_eq!(d.comments.len(), 2);
+    for c in d.comments.values() {
+        assert!(d.parts.contains_key(&c.part), "a comment's words");
+        assert!(c.parent.is_none_or(|p| d.comments.contains_key(&p)), "a reply's comment");
+    }
+    assert_eq!(d.comments.values().filter(|c| c.parent.is_some()).count(), 1);
+    let header = d.last_section.headers.default.expect("the header");
+    assert!(d.parts.contains_key(&header));
+    let inner = d.body.iter().find_map(|b| b.as_table()).and_then(|t| t.rows[0].cells[0].blocks[0].as_para().cloned()).expect("the paragraph in the table");
+    assert_eq!(inner.props.numbering.map(|n| n.num), Some(list), "the list inside the table");
+    assert_eq!(inner.section.as_ref().and_then(|s| s.headers.default), Some(header), "the section's header named inside a paragraph");
 }
 
 #[test]

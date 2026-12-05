@@ -1162,7 +1162,9 @@ impl Document {
             notes.insert(*id, self.add_part(part.kind, Vec::new()));
         }
         let mut comments = BTreeMap::new();
-        let mut next_comment = self.comments.keys().next_back().map_or(0, |k| k.saturating_add(1));
+        // By `free_id`, as a comment made here is: in a shared document, never a number used before.
+        let mut next_comment = crate::free_id(self.comments.keys().next_back().copied(), self.comments.keys().copied(), 0)
+            .unwrap_or_else(|| self.comments.keys().next_back().map_or(0, |k| k.saturating_add(1)));
         for (id, c) in &src.comments {
             if src.parts.get(&c.part).is_some_and(|p| p.kind == PartKind::Comment) {
                 notes.insert(c.part, self.add_part(PartKind::Comment, Vec::new()));

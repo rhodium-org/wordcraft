@@ -24,6 +24,9 @@ pub(super) const FIELD: &str = "sharedIds";
 /// A value that is not an object (a list of things) is put under this, beside `sharedIds`.
 const INNER: &str = "sharedValue";
 
+/// How far above this person's own numbers a maker's number may be and still be taken.
+const NEAR: u32 = 4096;
+
 fn letter(k: IdKind) -> &'static str {
     KINDS.iter().find(|(kind, _)| *kind == k).map_or("", |(_, l)| l)
 }
@@ -88,7 +91,9 @@ impl Names {
         }
         let next = self.next.get(slot(k)).copied().unwrap_or(0).max(u32::from(k == IdKind::Num));
         let theirs = name.rsplit_once('.').and_then(|(_, tail)| tail.strip_prefix(letter(k))).and_then(|n| n.parse::<u32>().ok());
-        let n = theirs.filter(|n| *n >= next && *n < u32::MAX - 1).unwrap_or(next);
+        // Not one far above this person's own: a single large number from a file somebody
+        // opened would lift everyone's numbers to it.
+        let n = theirs.filter(|n| *n >= next && *n - next <= NEAR).unwrap_or(next);
         self.name.insert((k, n), name.to_string());
         self.number.insert((k, name.to_string()), n);
         self.used(k, n);
