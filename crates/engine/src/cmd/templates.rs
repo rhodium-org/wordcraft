@@ -384,8 +384,8 @@ fn import_num(doc: &mut Document, src: &Document, num: u32, map: &HashMap<String
     }
     let n = src.numbering.nums.iter().find(|n| n.id == num)?;
     let abs = src.numbering.abstracts.iter().find(|a| a.id == n.abstract_id)?;
-    let new_abs = doc.numbering.abstracts.iter().map(|a| a.id).max().map_or(Some(0), |m| m.checked_add(1))?;
-    let new_num = doc.numbering.nums.iter().map(|n| n.id).max().map_or(Some(1), |m| m.checked_add(1))?;
+    let new_abs = wordcraft_doc::free_id(doc.numbering.abstracts.iter().map(|a| a.id).max(), doc.numbering.abstracts.iter().map(|a| a.id), 0)?;
+    let new_num = wordcraft_doc::free_id(doc.numbering.nums.iter().map(|n| n.id).max(), doc.numbering.nums.iter().map(|n| n.id), 1)?;
     let mut levels = abs.levels.clone();
     for l in &mut levels {
         l.style = l.style.as_deref().and_then(|s| map.get(s).cloned().or_else(|| doc.styles.get(s).map(|x| x.id.clone())));

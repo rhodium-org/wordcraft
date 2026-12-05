@@ -1091,7 +1091,9 @@ impl Document {
             let ext = key.rsplit_once('.').map(|(_, e)| e).unwrap_or("png");
             media.insert(key.clone(), self.add_media(data.to_vec(), ext));
         }
-        let next_abs = self.numbering.abstracts.iter().map(|a| a.id.saturating_add(1)).max().unwrap_or(0);
+        // Through `free_id`, so in a shared document these come from this person's own range.
+        let next_abs = crate::free_id(self.numbering.abstracts.iter().map(|a| a.id).max(), self.numbering.abstracts.iter().map(|a| a.id), 0)
+            .unwrap_or_else(|| self.numbering.abstracts.iter().map(|a| a.id.saturating_add(1)).max().unwrap_or(0));
         let mut abs_map = BTreeMap::new();
         for (i, a) in src.numbering.abstracts.iter().enumerate() {
             let id = next_abs.saturating_add(i as u32);
@@ -1100,7 +1102,8 @@ impl Document {
             a.levels.iter_mut().for_each(|l| restyle(&mut l.style));
             Arc::make_mut(&mut self.numbering).abstracts.push(a);
         }
-        let next_num = self.numbering.nums.iter().map(|n| n.id.saturating_add(1)).max().unwrap_or(1).max(1);
+        let next_num = crate::free_id(self.numbering.nums.iter().map(|n| n.id).max(), self.numbering.nums.iter().map(|n| n.id), 1)
+            .unwrap_or_else(|| self.numbering.nums.iter().map(|n| n.id.saturating_add(1)).max().unwrap_or(1).max(1));
         let mut nums = BTreeMap::new();
         for (i, n) in src.numbering.nums.iter().enumerate() {
             let id = next_num.saturating_add(i as u32);

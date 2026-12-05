@@ -11,7 +11,8 @@
 //! Who wins when two people change one block, and in what order blocks sit, is decided outside
 //! the engine (a CRDT the host holds). Styles, lists, headers, notes, comments and settings go as
 //! whole entries (see `rest`); one changed by two people at once is one person's, not both.
-//! Not covered: pictures, and blocks inside table cells (a table is one block).
+//! Not covered: pictures and drawing ids, tracked changes two people make at once (the list of
+//! them is one entry), and blocks inside table cells (a table is one block).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -47,6 +48,9 @@ struct State {
     /// The place of each style and list among the others.
     rank: std::collections::BTreeMap<String, u64>,
     seen: Option<rest::Seen>,
+    /// This person's changes outside the body found while applying someone else's, for the next
+    /// pull.
+    pending_rest: Vec<Value>,
 }
 
 /// While it lives, new ids come from the range of the person whose document the command runs in.
@@ -289,7 +293,8 @@ fn pull(s: &mut Session, v: &Value) -> CmdResult {
         if let Some(slot) = v.get("slot").and_then(Value::as_u64) {
             state.slot = (slot as u32).min(0x7FFF);
         }
-        let rest = state.pull_rest(whole);
+        let mut rest = std::mem::take(&mut state.pending_rest);
+        rest.extend(state.pull_rest(whole));
         let mut ops = std::mem::take(&mut state.pending);
         ops.extend(state.diff(&body));
         let order: Vec<&str> = state.synced.iter().map(|(id, _)| id.as_str()).collect();
@@ -337,6 +342,13 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
         let rank = with_state(s, |state| {
             if let Some(slot) = v.get("slot").and_then(Value::as_u64) {
                 state.slot = (slot as u32).min(0x7FFF);
+            }
+            if !all {
+                // What this person changed and has not sent stays theirs: it is sent on the next
+                // pull, after the other person's, and so stands for everyone.
+                let mine = state.pull_rest(&s.doc);
+                rest.retain(|(k, _, _)| !mine.iter().any(|m| m.get("key").and_then(Value::as_str) == Some(k)));
+                state.pending_rest.extend(mine);
             }
             state.take_rest(&s.doc, &mut rest, all);
             state.rank.clone()

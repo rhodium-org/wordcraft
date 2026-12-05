@@ -424,3 +424,29 @@ fn joining_a_document_that_has_sent_no_styles_yet_leaves_the_joiners_own() {
     run(&mut b, "collab.apply", json!({"ops": [], "doc": [], "docAll": true}));
     assert_eq!(b.doc.styles.styles.len(), had);
 }
+
+#[test]
+fn a_style_changed_here_and_not_yet_sent_is_not_lost_to_theirs_and_undo_keeps_what_they_added() {
+    let (mut a, mut b) = pair(&["One"]);
+    run(&mut a, "styles.create", json!({"name": "House"}));
+    let made = run(&mut a, "collab.pull", json!({}));
+    run(&mut b, "collab.apply", json!({"ops": [], "doc": made["doc"]}));
+    // B changes the style and has not sent it when A's change to the same style, and a new
+    // style of A's, arrive.
+    run(&mut b, "styles.modify", json!({"style": "House", "chr": {"italic": true}}));
+    run(&mut a, "styles.modify", json!({"style": "House", "chr": {"bold": true}}));
+    run(&mut a, "styles.create", json!({"name": "Other"}));
+    let theirs = run(&mut a, "collab.pull", json!({}));
+    run(&mut b, "collab.apply", json!({"ops": [], "doc": theirs["doc"]}));
+    let house = |s: &Session| s.doc.styles.styles.iter().find(|st| st.name == "House").cloned().unwrap();
+    assert_eq!(house(&b).chr.italic, Some(true), "B's own change is still here");
+    assert!(b.doc.styles.styles.iter().any(|st| st.name == "Other"), "A's new style came");
+    let mine = run(&mut b, "collab.pull", json!({}));
+    assert!(mine["doc"].as_array().is_some_and(|d| d.iter().any(|op| op["key"] == "style:House")), "and is sent: {}", mine["doc"]);
+    run(&mut a, "collab.apply", json!({"ops": [], "doc": mine["doc"]}));
+    assert!(a.doc.styles == b.doc.styles, "both have B's");
+    // B's undo step holds a style sheet of its own: A's new style is put into it too.
+    run(&mut b, "edit.undo", json!({}));
+    assert_eq!(house(&b).chr.italic, None, "B's change is undone");
+    assert!(b.doc.styles.styles.iter().any(|st| st.name == "Other"), "A's style stays");
+}
