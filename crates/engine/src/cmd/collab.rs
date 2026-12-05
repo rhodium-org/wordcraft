@@ -11,6 +11,8 @@
 //! Who wins when two people change one block, and in what order blocks sit, is decided outside
 //! the engine (a CRDT the host holds). Styles, lists, headers, notes, comments and settings go as
 //! whole entries (see `rest`); one changed by two people at once is one person's, not both.
+//! Lists, parts and comments go by names unique everywhere, never by this person's numbers
+//! for them (see `names`).
 //! Not covered: pictures and drawing ids, tracked changes two people make at once (the list of
 //! them is one entry), and blocks inside table cells (a table is one block).
 
@@ -41,8 +43,8 @@ struct State {
     granted: Option<(bool, Vec<String>)>,
     /// Changes of this person's found while applying someone else's, for the next pull.
     pending: Vec<Value>,
-    /// Which range of ids this person's new lists, parts and comments take (see `rest`).
-    slot: u32,
+    /// What lists, parts and comments go by between people (see `names`).
+    names: names::Names,
     /// Everything but the body, as entries, as the others have it too.
     rest: std::collections::BTreeMap<String, Value>,
     /// The place of each style and list among the others.
@@ -53,11 +55,17 @@ struct State {
     pending_rest: Vec<Value>,
 }
 
-/// While it lives, new ids come from the range of the person whose document the command runs in.
+/// While it lives, a new list, part or comment takes a number never used in the shared document
+/// the command runs in.
 pub(crate) struct Ids(Option<(u32, u32)>);
 
 pub(crate) fn ids(s: &Session) -> Ids {
-    let range = STATES.with(|all| all.borrow().get(&s.document_id()).filter(|st| !st.site.is_empty()).map(|st| (st.slot << 16, (st.slot + 1) << 16)));
+    let range = STATES.with(|all| {
+        all.borrow_mut().get_mut(&s.document_id()).filter(|st| !st.site.is_empty()).map(|st| {
+            st.names.see(&s.doc);
+            (st.names.floor(), u32::MAX)
+        })
+    });
     Ids(wordcraft_doc::set_id_range(range))
 }
 
@@ -206,11 +214,11 @@ impl State {
                     id
                 }
             };
-            let block = || serde_json::to_value(&**b).unwrap_or(Value::Null);
+            let site = self.site.clone();
             match was {
                 Some(old) if Arc::ptr_eq(&old, b) || *old == **b => {}
-                Some(_) => ops.push(json!({"op": "set", "id": id, "block": block()})),
-                None => ops.push(json!({"op": "insert", "id": id, "after": now.last().map(|(p, _)| p.clone()), "block": block()})),
+                Some(_) => ops.push(json!({"op": "set", "id": id, "block": self.names.encode(&site, &**b)})),
+                None => ops.push(json!({"op": "insert", "id": id, "after": now.last().map(|(p, _)| p.clone()), "block": self.names.encode(&site, &**b)})),
             }
             self.know(b, &id);
             now.push((id, b.clone()));
@@ -300,8 +308,6 @@ fn pull(s: &mut Session, v: &Value) -> CmdResult {
     let body = s.doc.body.clone();
     let s_focus = s.sel.focus.clone();
     let whole = &s.doc;
-    // The whole document, for someone joining: styles, numbering, headers, footers, notes, settings.
-    let document = (v.get("all").and_then(Value::as_bool) == Some(true)).then(|| serde_json::to_value(&s.doc).unwrap_or(Value::Null));
     with_state(s, |state| {
         if state.site.is_empty() {
             let site = v.get("site").and_then(Value::as_str).unwrap_or("").trim();
@@ -310,9 +316,7 @@ fn pull(s: &mut Session, v: &Value) -> CmdResult {
             }
             state.site = site.to_string();
         }
-        if let Some(slot) = v.get("slot").and_then(Value::as_u64) {
-            state.slot = (slot as u32).min(0x7FFF);
-        }
+        state.names.see(whole);
         let mut rest = std::mem::take(&mut state.pending_rest);
         rest.extend(state.pull_rest(whole));
         let mut ops = std::mem::take(&mut state.pending);
@@ -322,11 +326,10 @@ fn pull(s: &mut Session, v: &Value) -> CmdResult {
         let caret = hold(state, &body, &s_focus).map(|id| json!({"id": id, "off": s_focus.off}));
         let mut out = json!({"site": state.site, "ops": ops, "order": order, "caret": caret, "doc": rest});
         if v.get("all").and_then(Value::as_bool) == Some(true) {
-            let blocks: Vec<Value> =
-                state.synced.iter().map(|(id, b)| json!({"id": id, "block": serde_json::to_value(&**b).unwrap_or(Value::Null)})).collect();
+            let (site, synced) = (state.site.clone(), state.synced.clone());
+            let blocks: Vec<Value> = synced.iter().map(|(id, b)| json!({"id": id, "block": state.names.encode(&site, &**b)})).collect();
             if let Some(o) = out.as_object_mut() {
                 o.insert("blocks".into(), Value::Array(blocks));
-                o.insert("document".into(), document.unwrap_or(Value::Null));
             }
         }
         Ok(out)
@@ -343,7 +346,7 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
         let block = match kind {
             "delete" => None,
             "set" | "insert" => {
-                let b: Block = serde_json::from_value(op.get("block").cloned().unwrap_or(Value::Null))
+                let b: Block = with_state(s, |state| state.names.decode(op.get("block").unwrap_or(&Value::Null)))
                     .map_err(|e| CmdError::Params(format!("collab.apply: block {id}: {e}")))?;
                 Some(Arc::new(b))
             }
@@ -359,10 +362,7 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
     let mut rest = rest::parse(v)?;
     let all = v.get("docAll").and_then(Value::as_bool) == Some(true);
     if !rest.is_empty() || all {
-        let rank = with_state(s, |state| {
-            if let Some(slot) = v.get("slot").and_then(Value::as_u64) {
-                state.slot = (slot as u32).min(0x7FFF);
-            }
+        let (rest, rank) = with_state(s, |state| {
             if !all {
                 // What this person changed and has not sent stays theirs: it is sent on the next
                 // pull, after the other person's, and so stands for everyone.
@@ -371,8 +371,9 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
                 state.pending_rest.extend(mine);
             }
             state.take_rest(&s.doc, &mut rest, all);
-            state.rank.clone()
-        });
+            // From here on by this person's own numbers.
+            state.own(&rest)
+        })?;
         let (old_styles, old_lists) = (s.doc.styles.clone(), s.doc.numbering.clone());
         let mut doc = s.doc.clone();
         rest::patch_styles(&mut doc.styles, &rest, &rank)?;
@@ -525,34 +526,6 @@ pub(crate) fn gate(s: &Session, redo: bool, id: &str) -> Result<(), CmdError> {
     Err(CmdError::Disabled(format!("{id}: this would take back a change someone else made; they are asked first")))
 }
 
-/// Joining: the whole document someone else holds replaces this one, its blocks under their ids.
-/// Nothing of the document before is kept, and there is no step to undo.
-fn adopt(s: &mut Session, v: &Value) -> CmdResult {
-    let doc: wordcraft_doc::Document =
-        serde_json::from_value(v.get("document").cloned().unwrap_or(Value::Null)).map_err(|e| CmdError::Params(format!("collab.adopt: document: {e}")))?;
-    let ids: Vec<String> = v.get("ids").and_then(|i| serde_json::from_value(i.clone()).ok()).ok_or_else(|| CmdError::Params("collab.adopt: ids".into()))?;
-    if ids.len() != doc.body.len() {
-        return Err(CmdError::Params(format!("collab.adopt: {} ids for {} blocks", ids.len(), doc.body.len())));
-    }
-    let site = with_state(s, |state| state.site.clone());
-    let site = v.get("site").and_then(Value::as_str).map(str::to_string).filter(|x| !x.is_empty()).unwrap_or(site);
-    if site.is_empty() {
-        return Err(CmdError::Params("collab.adopt: site".into()));
-    }
-    STATES.with(|all| all.borrow_mut().remove(&s.document_id()));
-    s.set_document(doc);
-    let body = s.doc.body.clone();
-    with_state(s, |state| {
-        state.site = site;
-        for (b, id) in body.iter().zip(&ids) {
-            state.know(b, id);
-            state.theirs.insert(addr(b));
-        }
-        state.synced = body.iter().zip(&ids).map(|(b, id)| (id.clone(), b.clone())).collect();
-    });
-    Ok(json!({"blocks": ids.len()}))
-}
-
 /// The part of `old` that `new` changed, as byte ranges: `(start, end in old, end in new)`. One
 /// range, from the first difference to the last.
 fn changed(old: &str, new: &str) -> (usize, usize, usize) {
@@ -629,8 +602,16 @@ fn merged(base: &Paragraph, a: &Paragraph, b: &Paragraph) -> Result<Option<Parag
     Ok(Some(out))
 }
 
-fn para_of(v: &Value, what: &str) -> Result<Paragraph, CmdError> {
-    match serde_json::from_value::<Block>(v.clone()) {
+/// A block as it leaves, by the names lists, notes and comments go by between people.
+fn wire(s: &Session, b: Block) -> Value {
+    with_state(s, |state| {
+        let site = state.site.clone();
+        state.names.encode(&site, &b)
+    })
+}
+
+fn para_of(s: &Session, v: &Value, what: &str) -> Result<Paragraph, CmdError> {
+    match with_state(s, |state| state.names.decode::<Block>(v)) {
         Ok(Block::Para(p)) => Ok(p),
         Ok(Block::Table(_)) => Err(CmdError::Params(format!("collab: {what} is a table"))),
         Err(e) => Err(CmdError::Params(format!("collab: {what}: {e}"))),
@@ -638,17 +619,17 @@ fn para_of(v: &Value, what: &str) -> Result<Paragraph, CmdError> {
 }
 
 /// A draft of several versions of one paragraph as one, for a reviewer to judge.
-fn merge(_: &mut Session, v: &Value) -> CmdResult {
-    let base = para_of(v.get("base").unwrap_or(&Value::Null), "base")?;
+fn merge(s: &mut Session, v: &Value) -> CmdResult {
+    let base = para_of(s, v.get("base").unwrap_or(&Value::Null), "base")?;
     let versions = v.get("versions").and_then(Value::as_array).ok_or_else(|| CmdError::Params("collab.merge: versions".into()))?;
     let mut so_far = base.clone();
     for (i, version) in versions.iter().enumerate() {
-        let next = para_of(version, "a version")?;
+        let next = para_of(s, version, "a version")?;
         // Each further version is put together with what the ones before it made.
         let Some(m) = (if i == 0 { Some(next) } else { merged(&base, &so_far, &next)? }) else { return Ok(json!({"draft": null})) };
         so_far = m;
     }
-    Ok(json!({"draft": serde_json::to_value(Block::Para(so_far.clone())).unwrap_or(Value::Null), "text": so_far.text}))
+    Ok(json!({"draft": wire(s, Block::Para(so_far.clone())), "text": so_far.text}))
 }
 
 /// The parts of `old` to replace to make it `new`, word by word: `(from, to in old, the words)`,
@@ -709,8 +690,8 @@ fn word_changes<'a>(old: &str, new: &'a str) -> Vec<(usize, usize, &'a str)> {
 
 /// A paragraph with its words made `text`: only the words that differ are replaced, so the
 /// formatting and objects of the rest stay. `lost` counts objects that were among the replaced.
-fn retext(_: &mut Session, v: &Value) -> CmdResult {
-    let mut p = para_of(v.get("block").unwrap_or(&Value::Null), "block")?;
+fn retext(s: &mut Session, v: &Value) -> CmdResult {
+    let mut p = para_of(s, v.get("block").unwrap_or(&Value::Null), "block")?;
     let text = v.get("text").and_then(Value::as_str).ok_or_else(|| CmdError::Params("collab.retext: text".into()))?;
     let old = p.text.clone();
     let mut lost = 0;
@@ -721,7 +702,7 @@ fn retext(_: &mut Session, v: &Value) -> CmdResult {
         p.delete(from, to)?;
         p.insert_text(from, with, &props)?;
     }
-    Ok(json!({"block": serde_json::to_value(Block::Para(p)).unwrap_or(Value::Null), "lost": lost}))
+    Ok(json!({"block": wire(s, Block::Para(p)), "lost": lost}))
 }
 
 thread_local! {
@@ -742,7 +723,7 @@ fn apply_cmd(s: &mut Session, v: &Value) -> CmdResult {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("collab.pull", "Shared Editing: My Changes", "Host", pull)
-            .params(r#"{"site"?: string (this person's id prefix; needed on the first call), "slot"?: number (this person's range of new ids), "all"?: bool} → {site, doc: [{key, value | null, at?}], ops: [{op: "set"|"insert"|"delete", id, after?, block?}], order: [id], caret: {id, off} | null, blocks?: [{id, block}], document?}"#)
+            .params(r#"{"site"?: string (this person's id prefix; needed on the first call), "all"?: bool} → {site, doc: [{key, value | null, at?}], ops: [{op: "set"|"insert"|"delete", id, after?, block?}], order: [id], caret: {id, off} | null, blocks?: [{id, block}], document?}"#)
             .pure(),
         // Not `pure` in truth: it changes the document, but takes no undo step of its own.
         CommandSpec::new("collab.apply", "Shared Editing: Their Changes", "Host", apply_cmd)
@@ -760,12 +741,10 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("collab.grant", "Shared Editing: They Agreed to the Undo", "Host", grant)
             .params(r#"{"redo"?: bool} → {blocks: [id]} (the next Undo, or Redo, may take back these blocks' changes by others)"#)
             .pure(),
-        CommandSpec::new("collab.adopt", "Shared Editing: Join", "Host", adopt)
-            .params(r#"{"document": the whole document as collab.pull {all} gives it, "ids": [id] (its body blocks' ids, in order), "site"?: string} → {blocks}"#)
-            .pure(),
     ]
 }
 
+mod names;
 mod rest;
 #[cfg(test)]
 mod tests;

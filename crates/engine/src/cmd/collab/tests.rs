@@ -41,9 +41,19 @@ fn pair(lines: &[&str]) -> (Session, Session) {
         }
         run(&mut a, "text.insert", json!({"text": line}));
     }
+    let mut b = join(&mut a);
+    assert_eq!(a.doc, b.doc, "joined, styles and all");
+    assert_eq!(texts(&a), texts(&b), "joined");
+    assert_eq!(ids(&mut a), ids(&mut b), "joined under the same ids");
+    assert!(!b.can_undo(), "joining is not a step to undo");
+    (a, b)
+}
+
+/// Someone with a blank document of their own joins `a`'s, as a host would have them.
+fn join(a: &mut Session) -> Session {
     let mut b = Session::new(wordcraft_doc::Document::new());
     let own = run(&mut b, "collab.pull", json!({"site": "b"}));
-    let all = run(&mut a, "collab.pull", json!({"site": "a", "all": true}));
+    let all = run(a, "collab.pull", json!({"site": "a", "all": true}));
     let mut ops = Vec::new();
     let mut after = Value::Null;
     for entry in all["blocks"].as_array().unwrap() {
@@ -54,11 +64,38 @@ fn pair(lines: &[&str]) -> (Session, Session) {
         ops.push(json!({"op": "delete", "id": id}));
     }
     run(&mut b, "collab.apply", json!({"ops": ops, "doc": all["doc"], "docAll": true}));
-    assert_eq!(a.doc, b.doc, "joined, styles and all");
-    assert_eq!(texts(&a), texts(&b), "joined");
-    assert_eq!(ids(&mut a), ids(&mut b), "joined under the same ids");
-    assert!(!b.can_undo(), "joining is not a step to undo");
-    (a, b)
+    b
+}
+
+/// Everything `from` changed, in the body and outside it, goes to `to`.
+fn ship_all(from: &mut Session, to: &mut Session) {
+    let out = run(from, "collab.pull", json!({}));
+    run(to, "collab.apply", json!({"ops": out["ops"], "order": out["order"], "doc": out["doc"]}));
+}
+
+/// What a reader sees of each paragraph: its words, the kind of list it is in, and its notes.
+fn seen(s: &Session) -> Vec<(String, Option<String>, Vec<String>)> {
+    let d = &s.doc;
+    d.body
+        .iter()
+        .filter_map(|b| b.as_para())
+        .map(|p| {
+            let list = p.props.numbering.filter(|n| n.num != 0).map(|n| {
+                let num = d.numbering.nums.iter().find(|x| x.id == n.num).expect("the list the paragraph names is here");
+                let def = d.numbering.abstracts.iter().find(|a| a.id == num.abstract_id).expect("and its definition");
+                format!("{:?}", def.levels[0].format)
+            });
+            let notes = p
+                .objects
+                .iter()
+                .filter_map(|o| match o {
+                    wordcraft_doc::InlineObject::NoteRef { id, .. } => Some(d.parts.get(id).expect("the note is here").blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect::<String>()),
+                    _ => None,
+                })
+                .collect();
+            (p.text.clone(), list, notes)
+        })
+        .collect()
 }
 
 #[test]
@@ -263,9 +300,8 @@ fn undoing_typing_someone_has_since_changed_takes_their_change_too_and_says_so()
 #[test]
 fn a_joiner_is_given_the_whole_document() {
     let mut a = Session::new(crate::sample::sample_document());
-    let all = run(&mut a, "collab.pull", json!({"site": "a", "all": true}));
-    let mut b = Session::new(wordcraft_doc::Document::new());
-    run(&mut b, "collab.adopt", json!({"site": "b", "document": all["document"], "ids": all["order"]}));
+    let mut b = join(&mut a);
+    assert_eq!(a.doc, b.doc, "under the numbers it was written with");
     assert_eq!(a.doc.body, b.doc.body);
     assert_eq!(a.doc.parts.len(), b.doc.parts.len(), "headers and footers");
     assert!(*a.doc.styles == *b.doc.styles, "styles");
@@ -400,20 +436,107 @@ fn undo_does_not_take_back_a_style_someone_else_changed() {
 }
 
 #[test]
-fn new_ids_come_from_this_persons_own_range() {
+fn two_who_each_make_a_list_and_a_note_at_once_both_keep_theirs() {
+    let (mut a, mut b) = pair(&["One", "Two"]);
+    for (s, at, list, note) in [(&mut a, 0, "para.numbering", "A's note"), (&mut b, 1, "para.bullets", "B's note")] {
+        caret(s, at, 0);
+        run(s, list, json!({}));
+        caret(s, at, 3);
+        run(s, "references.footnote", json!({"text": note}));
+    }
+    // Each gave theirs the same numbers.
+    assert_eq!(a.doc.numbering.nums.iter().map(|n| n.id).collect::<Vec<_>>(), b.doc.numbering.nums.iter().map(|n| n.id).collect::<Vec<_>>());
+    assert_eq!(a.doc.parts.keys().collect::<Vec<_>>(), b.doc.parts.keys().collect::<Vec<_>>());
+    ship_all(&mut a, &mut b);
+    ship_all(&mut b, &mut a);
+    let both = seen(&a);
+    assert_eq!(both, seen(&b));
+    assert_eq!(both.len(), 2);
+    assert_ne!(both[0].1, both[1].1, "two lists of different kinds: {both:?}");
+    assert!(both[0].1.is_some() && both[1].1.is_some());
+    assert_eq!((both[0].2.clone(), both[1].2.clone()), (vec!["\u{fffc} A's note".to_string()], vec!["\u{fffc} B's note".to_string()]));
+    for s in [&a, &b] {
+        assert_eq!(s.doc.numbering.nums.len(), 2);
+        assert_eq!(s.doc.parts.len(), 2);
+        assert!(s.doc.numbering.nums.iter().all(|n| n.id < 100) && s.doc.parts.keys().all(|id| *id < 100), "numbers stay small");
+    }
+    // Holding the same under different numbers, neither has anything to send.
+    for s in [&mut a, &mut b] {
+        let out = run(s, "collab.pull", json!({}));
+        assert_eq!((&out["ops"], &out["doc"]), (&json!([]), &json!([])));
+    }
+}
+
+#[test]
+fn a_number_is_not_given_to_a_second_list() {
+    let (mut a, mut b) = pair(&["One"]);
+    run(&mut a, "para.numbering", json!({}));
+    let first = run(&mut a, "collab.pull", json!({}));
+    let name = |out: &Value| out["doc"].as_array().unwrap().iter().filter(|op| !op["value"].is_null()).filter_map(|op| op["key"].as_str()).find(|k| k.starts_with("num:")).map(str::to_string);
+    let one = name(&first).expect("the list was sent");
+    run(&mut b, "collab.apply", json!({"ops": first["ops"], "order": first["order"], "doc": first["doc"]}));
+    run(&mut a, "edit.undo", json!({}));
+    run(&mut a, "para.bullets", json!({}));
+    let second = run(&mut a, "collab.pull", json!({}));
+    let two = name(&second).expect("the second list was sent");
+    assert_ne!(one, two, "a list made after another was undone is not the first under its name");
+    run(&mut b, "collab.apply", json!({"ops": second["ops"], "order": second["order"], "doc": second["doc"]}));
+    assert_eq!(seen(&a), seen(&b));
+    assert_eq!(run(&mut b, "collab.pull", json!({}))["doc"], json!([]));
+}
+
+#[test]
+fn a_paragraph_that_names_a_list_before_the_list_has_come_is_in_it_once_it_has() {
+    let (mut a, mut b) = pair(&["One"]);
+    run(&mut a, "para.bullets", json!({}));
+    let out = run(&mut a, "collab.pull", json!({}));
+    // The paragraph first, its list after.
+    run(&mut b, "collab.apply", json!({"ops": out["ops"], "order": out["order"]}));
+    let named = b.doc.body[0].as_para().unwrap().props.numbering.expect("the paragraph keeps the place of its list").num;
+    assert!(!b.doc.numbering.nums.iter().any(|n| n.id == named), "which is not here yet");
+    run(&mut b, "collab.apply", json!({"ops": [], "doc": out["doc"]}));
+    assert!(b.doc.numbering.nums.iter().any(|n| n.id == named), "and is, once it has come");
+    assert_eq!(seen(&a), seen(&b));
+}
+
+#[test]
+fn nothing_leaves_with_this_persons_numbers_in_it() {
+    // Every number here is one no name could be taken for.
     let mut a = Session::new(wordcraft_doc::Document::new());
-    run(&mut a, "collab.pull", json!({"site": "a", "slot": 3}));
     run(&mut a, "text.insert", json!({"text": "One"}));
     run(&mut a, "para.numbering", json!({}));
     run(&mut a, "references.footnote", json!({"text": "note"}));
-    let range = (3u32 << 16)..(4u32 << 16);
-    assert!(a.doc.numbering.nums.iter().all(|n| range.contains(&n.id)), "{:?}", a.doc.numbering.nums.iter().map(|n| n.id).collect::<Vec<_>>());
-    assert!(a.doc.parts.keys().all(|id| range.contains(id)), "{:?}", a.doc.parts.keys().collect::<Vec<_>>());
-    // A document nobody shares takes ids as before.
-    let mut alone = Session::new(wordcraft_doc::Document::new());
-    run(&mut alone, "text.insert", json!({"text": "One"}));
-    run(&mut alone, "para.numbering", json!({}));
-    assert!(alone.doc.numbering.nums.iter().all(|n| n.id < 100));
+    run(&mut a, "insert.header", json!({"text": "Header"}));
+    run(&mut a, "insert.closeHeader", json!({}));
+    run(&mut a, "select.all", json!({}));
+    run(&mut a, "review.newComment", json!({"text": "a comment"}));
+    let shift = |id: u32| id + 48_211;
+    let mut doc = a.doc.clone();
+    {
+        use wordcraft_doc::shared_ids::{IdKind, Ids};
+        let mut f = |_: IdKind, id: &mut u32| *id = shift(*id);
+        doc.body.ids(&mut f);
+        doc.last_section.ids(&mut f);
+        doc.parts = std::mem::take(&mut doc.parts).into_iter().map(|(id, mut p)| (shift(id), { p.ids(&mut f); p })).collect();
+        doc.comments = std::mem::take(&mut doc.comments).into_iter().map(|(id, mut c)| (shift(id), { c.ids(&mut f); c })).collect();
+        let lists = std::sync::Arc::make_mut(&mut doc.numbering);
+        lists.abstracts.iter_mut().for_each(|x| x.ids(&mut f));
+        lists.nums.iter_mut().for_each(|x| x.ids(&mut f));
+    }
+    let mut a = Session::new(doc.clone());
+    let all = run(&mut Session::new(doc), "collab.pull", json!({"site": "a", "all": true}));
+    let sent = serde_json::to_string(&json!([all["blocks"], all["doc"]])).unwrap();
+    for n in 48_211..48_230u32 {
+        // Its name may hold it (`a.n48212`); nothing else may.
+        let bare = sent.match_indices(&n.to_string()).filter(|(at, _)| !sent[..*at].ends_with(|c: char| c.is_ascii_alphabetic())).count();
+        assert_eq!(bare, 0, "{n} left as a number");
+    }
+    assert!(sent.contains("a.n482") && sent.contains("a.p482") && sent.contains("a.c482") && sent.contains("a.a482"), "each kind was met");
+    // And someone who joins has it whole, under numbers of their own choosing or not.
+    let b = join(&mut a);
+    assert_eq!(seen(&a), seen(&b));
+    assert_eq!(a.doc.comments.len(), b.doc.comments.len());
+    assert_eq!(a.doc, b.doc);
 }
 
 #[test]

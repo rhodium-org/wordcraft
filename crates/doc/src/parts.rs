@@ -19,8 +19,9 @@ pub fn set_id_range(range: Option<(u32, u32)>) -> Option<(u32, u32)> {
 /// the lowest one `used` (every id in use) doesn't hold. `None` when every id from `min` up is taken.
 pub fn free_id(largest: Option<u32>, used: impl Iterator<Item = u32>, min: u32) -> Option<u32> {
     if let Some((low, end)) = ID_RANGE.with(std::cell::Cell::get) {
-        // Shared editing: only ids of this person's own range, one past the largest of them in
-        // use, so two people who each make something new at once never give it the same id.
+        // Shared editing: only ids from `low` up, one past the largest of them in use. The
+        // engine sets `low` above every id the shared document has used, so an id is never
+        // given to a second thing (what it names between people is kept by id).
         let low = low.max(min);
         let next = used.filter(|i| (low..end).contains(i)).max().map_or(Some(low), |m| m.checked_add(1));
         return next.filter(|n| *n < end);

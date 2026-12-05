@@ -44,6 +44,7 @@ pub mod picfx;
 pub mod props;
 pub mod resolve;
 pub mod section;
+pub mod shared_ids;
 pub mod smart_art;
 pub mod styles;
 pub mod symbol_fonts;

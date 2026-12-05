@@ -6,8 +6,9 @@
 //! and one for each of the rest by name. Two people who change the same entry at once: the host
 //! keeps one. Pictures and parts kept from the file as they were are not carried.
 //!
-//! Ids of new lists, parts and comments come from a range of this person's own (see
-//! `wordcraft_doc::set_id_range`), so two made at once are never taken for one.
+//! In an entry and in its key, a list, a part and a comment go by names unique everywhere,
+//! not by this person's numbers for them (see `names`), so two made at once are never taken
+//! for one.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -15,7 +16,8 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use wordcraft_doc::numbering::{AbstractNum, Num};
-use wordcraft_doc::{Comment, Document, Numbering, Part, Style, StyleSheet};
+use wordcraft_doc::shared_ids::IdKind;
+use wordcraft_doc::{BuildingBlock, Comment, Document, NoteSeparators, Numbering, Part, SectionProps, Style, StyleSheet};
 
 use super::State;
 use crate::CmdError;
@@ -58,35 +60,99 @@ fn val<T: serde::Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
-/// The entries of one group, in the document's own order.
-fn entries(doc: &Document, g: u8) -> Vec<(String, Value)> {
+/// What a key's id names, for the kinds that are named by number.
+fn kind(key: &str) -> Option<(&'static str, IdKind, &str)> {
+    let (g, id) = key.split_once(':')?;
     match g {
-        STYLES => {
-            let mut sheet = val(&*doc.styles);
-            if let Some(o) = sheet.as_object_mut() {
-                o.remove("styles");
+        "abs" => Some(("abs", IdKind::Abstract, id)),
+        "num" => Some(("num", IdKind::Num, id)),
+        "part" => Some(("part", IdKind::Part, id)),
+        "comment" => Some(("comment", IdKind::Comment, id)),
+        _ => None,
+    }
+}
+
+impl State {
+    /// The entries of one group, in the document's own order, as they leave.
+    fn entries(&mut self, doc: &Document, g: u8) -> Vec<(String, Value)> {
+        let site = self.site.clone();
+        let names = &mut self.names;
+        match g {
+            STYLES => {
+                let mut sheet = names.encode(&site, &*doc.styles);
+                if let Some(o) = sheet.as_object_mut() {
+                    o.remove("styles");
+                }
+                let mut out: Vec<(String, Value)> = doc.styles.styles.iter().map(|s| (format!("style:{}", s.id), names.encode(&site, s))).collect();
+                out.push(("styles".into(), sheet));
+                out
             }
-            let mut out: Vec<(String, Value)> = doc.styles.styles.iter().map(|s| (format!("style:{}", s.id), val(s))).collect();
-            out.push(("styles".into(), sheet));
-            out
+            LISTS => {
+                let mut out: Vec<(String, Value)> =
+                    doc.numbering.abstracts.iter().map(|a| (format!("abs:{}", names.name_of(&site, IdKind::Abstract, a.id)), names.encode(&site, a))).collect();
+                out.extend(doc.numbering.nums.iter().map(|n| (format!("num:{}", names.name_of(&site, IdKind::Num, n.id)), names.encode(&site, n))));
+                out
+            }
+            PARTS => doc.parts.iter().map(|(id, p)| (format!("part:{}", names.name_of(&site, IdKind::Part, *id)), names.encode(&site, p))).collect(),
+            COMMENTS => doc.comments.iter().map(|(id, c)| (format!("comment:{}", names.name_of(&site, IdKind::Comment, *id)), names.encode(&site, c))).collect(),
+            _ => vec![
+                ("lastSection".into(), names.encode(&site, &doc.last_section)),
+                ("settings".into(), val(&doc.settings)),
+                ("core".into(), val(&doc.core)),
+                ("sources".into(), val(&doc.sources)),
+                ("customProps".into(), val(&doc.custom_props)),
+                ("footnoteSeparators".into(), names.encode(&site, &doc.footnote_separators)),
+                ("endnoteSeparators".into(), names.encode(&site, &doc.endnote_separators)),
+                ("glossary".into(), names.encode(&site, &doc.glossary)),
+                ("revisions".into(), val(&doc.revisions)),
+            ],
         }
-        LISTS => {
-            let a = doc.numbering.abstracts.iter().map(|a| (format!("abs:{}", a.id), val(a)));
-            a.chain(doc.numbering.nums.iter().map(|n| (format!("num:{}", n.id), val(n)))).collect()
+    }
+
+    /// Entries as they arrived, and the places of styles and lists, by this person's own
+    /// numbers: what the `patch_` functions are given, for the document and every undo step.
+    pub(super) fn own(&mut self, ops: &[Op]) -> Result<(Vec<Op>, BTreeMap<String, u64>), CmdError> {
+        let names = &mut self.names;
+        let bad = |key: &str, e: String| CmdError::Params(format!("collab.apply: {key}: {e}"));
+        let mut out = Vec::with_capacity(ops.len());
+        for (key, value, at) in ops {
+            let own_key = match kind(key) {
+                Some((g, k, name)) => format!("{g}:{}", names.number_of(k, name)),
+                None => key.clone(),
+            };
+            let own_value = match value {
+                None => None,
+                Some(v) => Some(match (kind(key).map(|(g, _, _)| g), key.as_str()) {
+                    (Some("abs"), _) => val(&names.decode::<AbstractNum>(v).map_err(|e| bad(key, e))?),
+                    (Some("num"), _) => val(&names.decode::<Num>(v).map_err(|e| bad(key, e))?),
+                    (Some("part"), _) => val(&names.decode::<Part>(v).map_err(|e| bad(key, e))?),
+                    (Some("comment"), _) => val(&names.decode::<Comment>(v).map_err(|e| bad(key, e))?),
+                    (_, "lastSection") => val(&names.decode::<SectionProps>(v).map_err(|e| bad(key, e))?),
+                    (_, "footnoteSeparators" | "endnoteSeparators") => val(&names.decode::<NoteSeparators>(v).map_err(|e| bad(key, e))?),
+                    (_, "glossary") => val(&names.decode::<Vec<BuildingBlock>>(v).map_err(|e| bad(key, e))?),
+                    (_, "styles") => {
+                        // The sheet's own settings: its styles are entries of their own.
+                        let mut sheet = val(&names.decode::<StyleSheet>(v).map_err(|e| bad(key, e))?);
+                        if let Some(o) = sheet.as_object_mut() {
+                            o.remove("styles");
+                        }
+                        sheet
+                    }
+                    _ if key.starts_with("style:") => val(&names.decode::<Style>(v).map_err(|e| bad(key, e))?),
+                    _ => v.clone(),
+                }),
+            };
+            out.push((own_key, own_value, *at));
         }
-        PARTS => doc.parts.iter().map(|(id, p)| (format!("part:{id}"), val(p))).collect(),
-        COMMENTS => doc.comments.iter().map(|(id, c)| (format!("comment:{id}"), val(c))).collect(),
-        _ => vec![
-            ("lastSection".into(), val(&doc.last_section)),
-            ("settings".into(), val(&doc.settings)),
-            ("core".into(), val(&doc.core)),
-            ("sources".into(), val(&doc.sources)),
-            ("customProps".into(), val(&doc.custom_props)),
-            ("footnoteSeparators".into(), val(&doc.footnote_separators)),
-            ("endnoteSeparators".into(), val(&doc.endnote_separators)),
-            ("glossary".into(), val(&doc.glossary)),
-            ("revisions".into(), val(&doc.revisions)),
-        ],
+        let rank = self
+            .rank
+            .iter()
+            .map(|(key, at)| match kind(key) {
+                Some((g, k, name)) => (format!("{g}:{}", names.number_of(k, name)), *at),
+                None => (key.clone(), *at),
+            })
+            .collect();
+        Ok((out, rank))
     }
 }
 
@@ -130,7 +196,7 @@ impl State {
         };
         let mut ops = Vec::new();
         for g in changed {
-            let list = entries(doc, g);
+            let list = self.entries(doc, g);
             // A style or list new here takes a place between its neighbours'.
             for i in 0..list.len() {
                 let key = &list[i].0;
@@ -173,7 +239,7 @@ impl State {
             // Only of the kinds that came: a document that has sent no styles yet takes none away.
             let came: Vec<u8> = ops.iter().map(|(k, _, _)| group(k)).collect();
             for g in [STYLES, LISTS, PARTS, COMMENTS].into_iter().filter(|g| came.contains(g) || came.contains(&STYLES) && *g != STYLES) {
-                for (key, _) in entries(doc, g) {
+                for (key, _) in self.entries(doc, g) {
                     if !ops.iter().any(|(k, _, _)| *k == key) {
                         ops.push((key, None, None));
                     }
