@@ -256,6 +256,14 @@ try {
   await shows(THEIRS);
   const junk = await run('review.combine', { path: 'Report.docx', data: 'not base64!' });
   check('bad data is refused with an error', junk.err !== undefined, junk);
+  // A mesh build (mesh-spike): the collab.* commands a host page drives are there and answer.
+  if (/-mesh\.\d+$/.test(SITE.replace(/\/+$/, ''))) {
+    await run('file.new', {});
+    const pulled = await run('collab.pull', { site: 'prove' });
+    check('collab.pull names this document\'s blocks', Array.isArray(pulled.ok?.blocks) && pulled.ok.blocks.length >= 1, pulled);
+    const applied = await run('collab.apply', { ops: [] });
+    check('collab.apply takes others\' changes', applied.ok !== undefined, applied);
+  }
 } finally {
   await writeFile(join(OUT, 'results.json'), JSON.stringify(results, null, 1));
   await browser.close();

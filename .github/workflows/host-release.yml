@@ -4,11 +4,14 @@
 # it as a GitHub prerelease once .github/host-proof has driven every slot in the built wasm.
 # Push a tag `v<upstream version>-host.<n>` (v0.18.1-host.1) on the
 # fork's host branch; the zip is wordcraft-web-<upstream version>-host.<n>.zip, its sha256 beside it.
+# A tag `v<upstream version>-mesh.<n>` on the mesh-spike branch builds the same way with the
+# collab.* commands meshword drives (rhodium-org/meshword-iddn-uk), and is proved to have them;
+# word.iddn.uk follows the -host tags only.
 name: Host release (web)
 
 on:
   push:
-    tags: ["v*-host.*"]
+    tags: ["v*-host.*", "v*-mesh.*"]
   workflow_dispatch:
     inputs:
       tag:
@@ -37,7 +40,7 @@ jobs:
     steps:
       - name: Read the version from the tag
         run: |
-          [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+-host\.[0-9]+)$ ]] || { echo "::error::tag $TAG is not v<x.y.z>-host.<n>"; exit 1; }
+          [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+-(host|mesh)\.[0-9]+)$ ]] || { echo "::error::tag $TAG is not v<x.y.z>-host.<n> or v<x.y.z>-mesh.<n>"; exit 1; }
           echo "VERSION=${BASH_REMATCH[1]}" >>"$GITHUB_ENV"
           echo "WORDCRAFT_VERSION=${BASH_REMATCH[1]}" >>"$GITHUB_ENV"
       - uses: actions/checkout@v4
@@ -111,7 +114,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          notes="WordCraft $VERSION: upstream ${VERSION%-host.*} with the host extension points (host places, AutoSave through a host that writes in place, saves a host confirms or refuses). Web build only. See apps/wordcraft-web/src/host_ext.rs."
+          notes="WordCraft $VERSION: upstream ${VERSION%-*.*} with the host extension points (host places, AutoSave through a host that writes in place, saves a host confirms or refuses). Web build only. See apps/wordcraft-web/src/host_ext.rs."
+          case "$VERSION" in *-mesh.*) notes="$notes With the collab.* commands for several people in one document (crates/engine/src/cmd/collab.rs), from the mesh-spike branch; for meshword, not word.iddn.uk.";; esac
           gh release delete "$TAG" -R "$GITHUB_REPOSITORY" --yes 2>/dev/null || true
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --prerelease --title "WordCraft $VERSION (web, host extension points)" --notes "$notes" \
             "dist/release/wordcraft-web-$VERSION.zip" "dist/release/wordcraft-web-$VERSION.zip.sha256"
