@@ -260,7 +260,7 @@ try {
   if (/-mesh\.\d+$/.test(SITE.replace(/\/+$/, ''))) {
     await run('file.new', {});
     const pulled = await run('collab.pull', { site: 'prove' });
-    check('collab.pull names this document\'s blocks', Array.isArray(pulled.ok?.blocks) && pulled.ok.blocks.length >= 1, pulled);
+    check('collab.pull names this document\'s blocks in order', Array.isArray(pulled.ok?.order) && pulled.ok.order.length >= 1 && Array.isArray(pulled.ok?.ops), { order: pulled.ok?.order, ops: pulled.ok?.ops?.length, err: pulled.err });
     const applied = await run('collab.apply', { ops: [] });
     check('collab.apply takes others\' changes', applied.ok !== undefined, applied);
   }
