@@ -393,7 +393,10 @@ impl WordApp {
         );
         if (self.session.selects_whole_story() && !self.session.sel.is_collapsed()) || id == "select.all" || self.canvas.keep_view {
             self.canvas.scroll_to_caret = false;
-        } else if !file_keeps_view && !["ui.", "view.", "document.", "format.state", "draw."].iter().any(|p| id.starts_with(p)) {
+        // The host's shared-editing commands neither: they run many times a second while someone
+        // reads elsewhere in the document, and another person's change keeps this person's caret
+        // where it was among the words, so following it would pull the view back to it each time.
+        } else if !file_keeps_view && !["ui.", "view.", "document.", "format.state", "draw.", "collab."].iter().any(|p| id.starts_with(p)) {
             self.canvas.scroll_to_caret = true;
         }
         for req in std::mem::take(&mut self.session.ui_requests) {
@@ -774,6 +777,21 @@ impl WordApp {
             "ui.discord" => {
                 self.canvas.open_url = Some("https://discord.gg/artcraft".into());
                 json!({})
+            }
+            "ui.positionOnScreen" => {
+                // Where a caret at `pos` would be drawn, in the canvas's points, for a page that
+                // hosts WordCraft and draws over the document (another person's caret, when
+                // several write one document at once). It reads the layout: the selection, the
+                // document and the view stay as they are. Null when that place is not on a page
+                // on screen.
+                let Some(pos) = p.get("pos").and_then(wordcraft_engine::cmd::parse_pos) else {
+                    return Some(Err("`pos` must be a position".into()));
+                };
+                let pos = self.session.doc.clamp(&pos);
+                match crate::canvas::position_screen(self, &pos) {
+                    Some((at, h)) => json!({"x": at.x, "y": at.y, "h": h}),
+                    None => Value::Null,
+                }
             }
             "ui.caretAnimation" => {
                 // File › Options › Advanced › Animation: `value` true or false turns the caret's

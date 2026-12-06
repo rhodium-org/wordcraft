@@ -7231,6 +7231,44 @@ fn drawing_ink_keeps_the_view_where_it_is() {
     assert!(a.canvas.scroll_to_caret, "typing still brings the caret into view");
 }
 
+/// Several writing one document at once: the host page asks where another person's caret
+/// would be drawn, by position, and draws it over the canvas. Asking moves nothing, and the
+/// shared-editing commands the page runs many times a second never pull the view back to this
+/// person's own caret.
+#[test]
+fn a_host_finds_where_another_persons_caret_is_drawn_and_nothing_here_moves() {
+    let mut h = harness({
+        let mut a = app();
+        a.run("text.insert", json!({"text": "First paragraph"})).unwrap();
+        a.run("text.newParagraph", json!({})).unwrap();
+        a.run("text.insert", json!({"text": "Second paragraph"})).unwrap();
+        a
+    });
+    for _ in 0..4 {
+        h.step();
+    }
+    let a = h.state_mut();
+    a.run("caret.set", json!({"pos": {"story": "body", "path": [0], "off": 3}})).unwrap();
+    let own = a.session.sel.clone();
+    let mine = canvas::caret_screen(a).unwrap();
+    let theirs = a.run("ui.positionOnScreen", json!({"pos": {"story": "body", "path": [1], "off": 6}})).unwrap();
+    assert_eq!(a.session.sel, own, "asking leaves this person's caret where it was");
+    let (x, y, h) = (theirs["x"].as_f64().unwrap() as f32, theirs["y"].as_f64().unwrap() as f32, theirs["h"].as_f64().unwrap() as f32);
+    assert!(y > mine.0.y && h > 0.0, "the second paragraph's place is below the first's: {theirs} vs {mine:?}");
+    // The same place as this person's own caret would be drawn there.
+    a.run("caret.set", json!({"pos": {"story": "body", "path": [1], "off": 6}})).unwrap();
+    let there = canvas::caret_screen(a).unwrap();
+    assert!((there.0.x - x).abs() < 0.5 && (there.0.y - y).abs() < 0.5 && (there.1 - h).abs() < 0.5, "{theirs} vs {there:?}");
+    assert!(a.run("ui.positionOnScreen", json!({})).is_err(), "a position is needed");
+    // Shared editing leaves the view alone.
+    a.run("collab.pull", json!({"site": "a"})).unwrap();
+    for (id, params) in [("collab.pull", json!({})), ("ui.positionOnScreen", json!({"pos": {"story": "body", "path": [0], "off": 0}}))] {
+        a.canvas.scroll_to_caret = false;
+        a.run(id, params).unwrap();
+        assert!(!a.canvas.scroll_to_caret, "{id} scrolled to the caret");
+    }
+}
+
 /// #2054: clicking a ribbon tab while a footer is being edited scrolled the page a little.
 #[test]
 fn ribbon_tab_click_does_not_follow_the_caret() {

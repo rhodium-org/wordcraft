@@ -263,6 +263,8 @@ try {
     check('collab.pull names this document\'s blocks in order', Array.isArray(pulled.ok?.order) && pulled.ok.order.length >= 1 && Array.isArray(pulled.ok?.ops), { order: pulled.ok?.order, ops: pulled.ok?.ops?.length, err: pulled.err });
     const applied = await run('collab.apply', { ops: [] });
     check('collab.apply takes others\' changes', applied.ok !== undefined, applied);
+    const placed = await run('ui.positionOnScreen', { pos: { story: 'body', path: [0], off: 0 } });
+    check('ui.positionOnScreen says where a caret there is drawn', ['x', 'y', 'h'].every((k) => typeof placed.ok?.[k] === 'number'), placed);
   }
 } finally {
   await writeFile(join(OUT, 'results.json'), JSON.stringify(results, null, 1));
