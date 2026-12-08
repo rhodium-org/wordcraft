@@ -63,6 +63,9 @@ impl WordApp {
         // Which document first: a host keeping state per document puts the change of document
         // before the new one's unsaved state, which it would otherwise give the old one.
         self.report_document();
+        if let Some(f) = &self.services.on_author {
+            f(&self.session.author);
+        }
         if let Some(f) = &self.services.on_dirty {
             f(self.session.dirty || panes::has_comment_drafts(self) || self.save_unconfirmed());
         }

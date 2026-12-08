@@ -34,7 +34,11 @@
 //!   counts once the host answers `wordcraft:saved {id}`, while `wordcraft:save-failed {id,
 //!   message}` leaves the document unsaved and shows why. `wordcraft:document` says which
 //!   document is shown, whenever that changes. A save AutoSave sent carries
-//!   `auto: true`, so the host can store it without asking anything.
+//!   `auto: true`, so the host can store it without asking anything. `wordcraft:author {name}`
+//!   says the user's name whenever it changes: a host that names the user (`?author=` at the
+//!   start, or `file.setAuthor {name}` through `window.wordcraft` once it knows the name) hears it
+//!   back once, and hears a new one the person gives in File › Options. A host page shows no
+//!   community (Discord) button: the page is the host's.
 //!
 //! In both host modes the host sends the document to edit, so no sample opens, saves are handed
 //! to the host rather than downloaded, the host guards leaving the page, and `?author=` names the
@@ -128,6 +132,18 @@ impl Bridge {
             }
             if ext.post_document(shown).is_ok() {
                 *said.borrow_mut() = Some(now);
+            }
+        }));
+        // The user's name, said again only when it changes: the host's own (`?author=`,
+        // `file.setAuthor`) is said back once, and one the person gives in File › Options reaches
+        // the host the same way.
+        let (ext, said) = (self.ext.clone(), std::cell::RefCell::new(None::<String>));
+        services.on_author = Some(Box::new(move |name: &str| {
+            if said.borrow().as_deref() == Some(name) {
+                return;
+            }
+            if ext.post_author(name).is_ok() {
+                *said.borrow_mut() = Some(name.to_string());
             }
         }));
     }
