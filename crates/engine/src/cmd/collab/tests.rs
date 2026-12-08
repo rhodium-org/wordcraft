@@ -629,3 +629,115 @@ fn a_paragraph_taken_away_from_above_leaves_the_one_after_its_own_id() {
     assert_eq!(texts(&b), texts(&a));
     assert_eq!(ids(&mut b), order);
 }
+
+/// Where `b` is, as `a`'s host would hear it: `collab.pull`'s caret, given to `a` under a name.
+fn others_from(a: &mut Session, b: &mut Session) {
+    let at = run(b, "collab.pull", json!({}))["caret"].clone();
+    run(a, "collab.setOtherCarets", json!({"carets": [{"member": "b", "label": "Bea", "colour": "#1f6feb", "block": at["id"], "off": at["off"]}]}));
+}
+
+fn placed(s: &Session) -> Vec<(String, Pos)> {
+    super::others::placed(s).into_iter().map(|c| (c.member, c.pos)).collect()
+}
+
+/// Several writing one document at once: the host says where the others are by block id, and
+/// the engine finds each again whenever it is drawn, through the others' changes and this
+/// person's own, with nobody's caret moved and nothing sent or undone for it.
+#[test]
+fn the_others_carets_are_found_by_block_id_and_follow_the_text() {
+    let (mut a, mut b) = pair(&["Alpha", "Beta", "Gamma"]);
+    caret(&mut a, 0, 2);
+    caret(&mut b, 1, 3);
+    others_from(&mut a, &mut b);
+    assert_eq!(placed(&a), [("b".to_string(), Pos::body(1, 3))]);
+    let shown = super::others::placed(&a);
+    assert_eq!((shown[0].label.as_str(), shown[0].colour), ("Bea", wordcraft_doc::props::Rgb(0x1f, 0x6f, 0xeb)));
+
+    // Someone else puts a paragraph above it: their change moves the caret down with its block.
+    let mut c = join(&mut a);
+    caret(&mut c, 0, 0);
+    run(&mut c, "text.newParagraph", json!({}));
+    ship(&mut c, &mut a);
+    assert_eq!(texts(&a), ["", "Alpha", "Beta", "Gamma"]);
+    assert_eq!(placed(&a), [("b".to_string(), Pos::body(2, 3))], "still after `Bet`, one paragraph down");
+
+    // This person puts one above it and types in its paragraph, and has not pulled since: the
+    // caret is still found, in the same paragraph.
+    caret(&mut a, 0, 0);
+    run(&mut a, "text.newParagraph", json!({}));
+    caret(&mut a, 3, 4);
+    run(&mut a, "text.insert", json!({"text": "!"}));
+    assert_eq!(texts(&a), ["", "", "Alpha", "Beta!", "Gamma"]);
+    assert_eq!(placed(&a), [("b".to_string(), Pos::body(3, 3))]);
+    // And what this person changed still goes to the others, once.
+    let out = run(&mut a, "collab.pull", json!({}));
+    let kinds: Vec<&str> = out["ops"].as_array().unwrap().iter().map(|o| o["op"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["insert", "set"]);
+
+    // An offset past the end, or inside a character, is kept in the paragraph at a character.
+    run(&mut a, "text.insert", json!({"text": "é"}));
+    let id = run(&mut a, "collab.pull", json!({}))["caret"]["id"].clone();
+    run(
+        &mut a,
+        "collab.setOtherCarets",
+        json!({"carets": [{"member": "b", "label": "Bea", "colour": "hsl(200 70% 40%)", "block": id, "off": 6}, {"member": "d", "label": "Dee", "colour": "red", "block": id, "off": 99}]}),
+    );
+    assert_eq!(placed(&a), [("b".to_string(), Pos::body(3, 5)), ("d".to_string(), Pos::body(3, 7))]);
+
+    // A block that is not here is not drawn; each call replaces the set; [] clears it.
+    run(&mut a, "collab.setOtherCarets", json!({"carets": [{"member": "b", "label": "Bea", "colour": "#000", "block": "zz-404", "off": 0}]}));
+    assert_eq!(placed(&a), []);
+    run(&mut a, "collab.setOtherCarets", json!({"carets": []}));
+    assert_eq!(placed(&a), []);
+}
+
+#[test]
+fn the_others_carets_never_touch_this_persons_caret_document_undo_or_pull() {
+    let (mut a, mut b) = pair(&["Alpha", "Beta"]);
+    caret(&mut a, 0, 2);
+    run(&mut a, "text.insert", json!({"text": "x"}));
+    run(&mut a, "collab.pull", json!({}));
+    caret(&mut b, 1, 1);
+    let (sel, doc, depth, dirty) = (a.sel.clone(), a.doc.clone(), a.undo_depth(), a.dirty);
+    others_from(&mut a, &mut b);
+    assert_eq!(placed(&a).len(), 1);
+    assert_eq!(a.sel, sel, "this person's caret and selection stay");
+    assert_eq!(a.doc, doc, "the document is unchanged");
+    assert_eq!((a.undo_depth(), a.dirty), (depth, dirty), "no undo step and nothing unsaved");
+    let out = run(&mut a, "collab.pull", json!({}));
+    assert_eq!(out["ops"], json!([]), "nothing to send");
+    assert_eq!(out["caret"], json!({"id": ids(&mut a)[0], "off": 3}), "this person's own caret is still the one pulled");
+    assert!(!out.to_string().contains("Bea"), "the others' carets are not in the pull: {out}");
+    run(&mut a, "edit.undo", json!({}));
+    assert_eq!(texts(&a), ["Alpha", "Beta"], "Undo takes back this person's typing, not the carets");
+    assert_eq!(placed(&a).len(), 1, "and leaves them drawn");
+}
+
+#[test]
+fn a_caret_in_a_table_or_before_any_pull_is_not_drawn_and_bad_carets_are_refused() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    let one = |block: &str| json!({"carets": [{"member": "b", "label": "Bea", "colour": "#123456", "block": block, "off": 0}]});
+    run(&mut s, "collab.setOtherCarets", one("a-1"));
+    assert_eq!(placed(&s), [], "no ids before the first pull");
+    run(&mut s, "insert.table", json!({"rows": 2, "cols": 2}));
+    let order: Vec<String> = serde_json::from_value(run(&mut s, "collab.pull", json!({"site": "a"}))["order"].clone()).unwrap();
+    let table = s.doc.body.iter().position(|b| b.as_table().is_some()).unwrap();
+    run(&mut s, "collab.setOtherCarets", one(&order[table]));
+    assert_eq!(placed(&s), [], "a table's id does not say where in it");
+    for bad in [
+        json!({}),
+        json!([]),
+        json!({"carets": {}}),
+        json!({"carets": [{"label": "Bea", "colour": "#123456", "block": "a-1", "off": 0}]}),
+        json!({"carets": [{"member": "b", "label": "Bea", "colour": "not a colour", "block": "a-1", "off": 0}]}),
+        json!({"carets": [{"member": "b", "label": "Bea", "colour": "#123456", "block": "a-1", "off": -1}]}),
+        json!({"carets": [{"member": "b", "label": 7, "colour": "#123456", "block": "a-1", "off": 0}]}),
+        json!({"carets": vec![json!({"member": "b", "label": "", "colour": "#000", "block": "a-1", "off": 0}); 257]}),
+    ] {
+        assert!(s.run("collab.setOtherCarets", &bad).is_err(), "{bad}");
+    }
+    let long = "ü".repeat(100);
+    let para = s.doc.body.iter().position(|b| b.as_para().is_some()).unwrap();
+    run(&mut s, "collab.setOtherCarets", json!({"carets": [{"member": "b", "label": long, "colour": "#000", "block": order[para], "off": 0}]}));
+    assert_eq!(super::others::placed(&s)[0].label.chars().count(), 64, "a long name is cut at a character");
+}

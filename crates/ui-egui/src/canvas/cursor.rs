@@ -84,3 +84,30 @@ pub(crate) fn caret_color_on(app: &WordApp, layout: &DocLayout, page: usize, x: 
     let Some(p) = layout.pages.get(page) else { return Color32::BLACK };
     caret_contrast(wordcraft_render::background_at(&app.session.doc, p, &page_render_options(app, dims_body(app, layout)), x, y))
 }
+
+/// The other members' carets, when several write one document at once
+/// (`collab.setOtherCarets`): a thin bar in each one's colour with their name above it. Each is
+/// found again by its paragraph's id every frame, so it follows the others' changes, this
+/// person's, scrolling, zoom and reflow; one not on a page on screen is not drawn. This person's
+/// own caret is drawn after, over them.
+pub(super) fn paint_others(app: &mut WordApp, painter: &egui::Painter, layout: &DocLayout, rects: &[egui::Rect], scale: f32) {
+    app.canvas.others_drawn.clear();
+    for c in wordcraft_engine::cmd::collab::others::placed(&app.session) {
+        let Some(at) = layout.caret_on(&c.pos, app.session.page_hint) else { continue };
+        let Some(pr) = rects.get(at.page) else { continue };
+        let s = layout.pages.get(at.page).map_or(scale, |page| page_screen_scale(*pr, page, scale));
+        let x = (pr.min.x + at.x * s).round() + 0.5;
+        let y0 = pr.min.y + at.top * s;
+        let y1 = y0 + at.height.max(1.0) * s;
+        let colour = Color32::from_rgb(c.colour.0, c.colour.1, c.colour.2);
+        painter.line_segment([egui::pos2(x, y0), egui::pos2(x, y1)], egui::Stroke::new(2.0, colour));
+        if !c.label.is_empty() {
+            let g = painter.layout_no_wrap(c.label.clone(), crate::theme::regular(11.0), caret_contrast(c.colour));
+            let size = g.size() + egui::vec2(8.0, 2.0);
+            let tag = egui::Rect::from_min_size(egui::pos2(x - 1.0, y0 - size.y), size);
+            painter.rect_filled(tag, egui::CornerRadius { nw: 3, ne: 3, se: 3, sw: 0 }, colour);
+            painter.galley(tag.min + egui::vec2(4.0, 1.0), g, Color32::PLACEHOLDER);
+        }
+        app.canvas.others_drawn.push((c.member, egui::Rect::from_min_max(egui::pos2(x - 1.0, y0), egui::pos2(x + 1.0, y1))));
+    }
+}

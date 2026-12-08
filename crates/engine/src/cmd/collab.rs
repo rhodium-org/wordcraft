@@ -53,6 +53,9 @@ struct State {
     /// This person's changes outside the body found while applying someone else's, for the next
     /// pull.
     pending_rest: Vec<Value>,
+    /// The other members' carets the host last gave (`collab.setOtherCarets`), drawn by the
+    /// front end and kept out of the document, its undo steps and `collab.pull`.
+    others: Vec<others::OtherCaret>,
 }
 
 /// While it lives, a new list, part or comment takes a number never used in the shared document
@@ -738,6 +741,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("collab.retext", "Shared Editing: A Paragraph with Reviewed Words", "Host", retext)
             .params(r#"{"block": block, "text": string} → {block, lost} (the paragraph with its words made `text`, formatting kept outside the part that differs)"#)
             .pure(),
+        CommandSpec::new("collab.setOtherCarets", "Shared Editing: Where the Others Are", "Host", others::set)
+            .params(others::PARAMS)
+            .pure(),
         CommandSpec::new("collab.grant", "Shared Editing: They Agreed to the Undo", "Host", grant)
             .params(r#"{"redo"?: bool} → {blocks: [id]} (the next Undo, or Redo, may take back these blocks' changes by others)"#)
             .pure(),
@@ -745,6 +751,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 mod names;
+pub mod others;
 mod rest;
 #[cfg(test)]
 mod tests;
