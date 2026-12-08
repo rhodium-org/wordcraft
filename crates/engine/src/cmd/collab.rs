@@ -313,6 +313,8 @@ fn with_state<T>(s: &Session, f: impl FnOnce(&mut State) -> T) -> T {
 fn pull(s: &mut Session, v: &Value) -> CmdResult {
     let body = s.doc.body.clone();
     let s_focus = s.sel.focus.clone();
+    // The other end of this person's selection; none when nothing is selected.
+    let s_anchor = if s.sel.is_collapsed() { None } else { Some(s.sel.anchor.clone()) };
     let whole = &s.doc;
     with_state(s, |state| {
         if state.site.is_empty() {
@@ -330,7 +332,9 @@ fn pull(s: &mut Session, v: &Value) -> CmdResult {
         let order: Vec<&str> = state.synced.iter().map(|(id, _)| id.as_str()).collect();
         // Where this person is, by block id, so it means the same in everyone's document.
         let caret = hold(state, &body, &s_focus).map(|id| json!({"id": id, "off": s_focus.off}));
-        let mut out = json!({"site": state.site, "ops": ops, "order": order, "caret": caret, "doc": rest});
+        // The selection's other end, the same way; the caret is its focus.
+        let anchor = caret.as_ref().and(s_anchor.as_ref()).and_then(|a| hold(state, &body, a).map(|id| json!({"id": id, "off": a.off})));
+        let mut out = json!({"site": state.site, "ops": ops, "order": order, "caret": caret, "anchor": anchor, "doc": rest});
         if v.get("all").and_then(Value::as_bool) == Some(true) {
             let (site, synced) = (state.site.clone(), state.synced.clone());
             let blocks: Vec<Value> = synced.iter().map(|(id, b)| json!({"id": id, "block": state.names.encode(&site, &**b)})).collect();
@@ -729,7 +733,7 @@ fn apply_cmd(s: &mut Session, v: &Value) -> CmdResult {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("collab.pull", "Shared Editing: My Changes", "Host", pull)
-            .params(r#"{"site"?: string (begins every id this person gives a paragraph, a list, a note or a comment; needed on the first call, and never to be used again by another session, this person's own later ones included), "all"?: bool} → {site, doc: [{key, value | null, at?}], ops: [{op: "set"|"insert"|"delete", id, after?, block?}], order: [id], caret: {id, off} | null, blocks?: [{id, block}], document?}"#)
+            .params(r#"{"site"?: string (begins every id this person gives a paragraph, a list, a note or a comment; needed on the first call, and never to be used again by another session, this person's own later ones included), "all"?: bool} → {site, doc: [{key, value | null, at?}], ops: [{op: "set"|"insert"|"delete", id, after?, block?}], order: [id], caret: {id, off} | null (where this person's caret is: the selection's focus), anchor: {id, off} | null (the selection's other end; null when nothing is selected), blocks?: [{id, block}], document?}"#)
             .pure(),
         // Not `pure` in truth: it changes the document, but takes no undo step of its own.
         CommandSpec::new("collab.apply", "Shared Editing: Their Changes", "Host", apply_cmd)

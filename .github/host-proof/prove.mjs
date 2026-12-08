@@ -268,6 +268,10 @@ try {
     const others = await run('collab.setOtherCarets', { carets: [{ member: 'proof', label: 'Proof', colour: '#1f6feb', block: pulled.ok?.order?.[0], off: 0 }] });
     const cleared = await run('collab.setOtherCarets', { carets: [] });
     check('collab.setOtherCarets takes the others\' carets and clears them', others.ok?.carets === 1 && cleared.ok?.carets === 0, { others, cleared });
+    check('collab.pull says where the selection begins, and none when nothing is selected', 'anchor' in (pulled.ok ?? {}) && pulled.ok.anchor === null, { anchor: pulled.ok?.anchor });
+    const ranged = await run('collab.setOtherCarets', { carets: [{ member: 'proof', label: 'Proof', colour: 'hsl(200 70% 40%)', block: pulled.ok?.order?.[0], off: 0, anchor: { block: pulled.ok?.order?.[0], off: 0 } }] });
+    await run('collab.setOtherCarets', { carets: [] });
+    check('collab.setOtherCarets takes another member\'s selection', ranged.ok?.carets === 1, ranged);
   }
 } finally {
   await writeFile(join(OUT, 'results.json'), JSON.stringify(results, null, 1));

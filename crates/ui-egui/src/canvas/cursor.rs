@@ -90,9 +90,47 @@ pub(crate) fn caret_color_on(app: &WordApp, layout: &DocLayout, page: usize, x: 
 /// found again by its paragraph's id every frame, so it follows the others' changes, this
 /// person's, scrolling, zoom and reflow; one not on a page on screen is not drawn. This person's
 /// own caret is drawn after, over them.
-pub(super) fn paint_others(app: &mut WordApp, painter: &egui::Painter, layout: &DocLayout, rects: &[egui::Rect], scale: f32) {
+/// How strongly another member's selection is shaded in their colour, out of 255: enough to
+/// see whose it is, light enough to read the text through it.
+const OTHERS_SELECTION_ALPHA: u8 = 56;
+
+/// The other members' selections, each shaded in its member's colour from its anchor to its
+/// caret, across paragraphs. Painted before this person's own selection, so that stays on top.
+pub(super) fn paint_others_selections(
+    app: &mut WordApp,
+    painter: &egui::Painter,
+    layout: &DocLayout,
+    rects: &[egui::Rect],
+    scale: f32,
+    others: &[wordcraft_engine::cmd::collab::others::PlacedCaret],
+) {
+    app.canvas.others_shaded.clear();
+    for c in others {
+        let Some(anchor) = &c.anchor else { continue };
+        if *anchor == c.pos {
+            continue;
+        }
+        let fill = Color32::from_rgba_unmultiplied(c.colour.0, c.colour.1, c.colour.2, OTHERS_SELECTION_ALPHA);
+        for (pi, r) in layout.selection_rects(&app.session.doc, anchor, &c.pos, app.session.page_hint) {
+            let Some(pr) = rects.get(pi) else { continue };
+            let s = layout.pages.get(pi).map_or(scale, |page| page_screen_scale(*pr, page, scale));
+            let sr = egui::Rect::from_min_size(egui::pos2(pr.min.x + r.x * s, pr.min.y + r.y * s), egui::vec2(r.w * s, r.h * s));
+            painter.rect_filled(sr, 0.0, fill);
+            app.canvas.others_shaded.push((c.member.clone(), sr));
+        }
+    }
+}
+
+pub(super) fn paint_others(
+    app: &mut WordApp,
+    painter: &egui::Painter,
+    layout: &DocLayout,
+    rects: &[egui::Rect],
+    scale: f32,
+    others: Vec<wordcraft_engine::cmd::collab::others::PlacedCaret>,
+) {
     app.canvas.others_drawn.clear();
-    for c in wordcraft_engine::cmd::collab::others::placed(&app.session) {
+    for c in others {
         let Some(at) = layout.caret_on(&c.pos, app.session.page_hint) else { continue };
         let Some(pr) = rects.get(at.page) else { continue };
         let s = layout.pages.get(at.page).map_or(scale, |page| page_screen_scale(*pr, page, scale));
