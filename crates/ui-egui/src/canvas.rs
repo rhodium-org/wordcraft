@@ -200,6 +200,9 @@ pub struct CanvasState {
     /// The frame drawn around the equation being edited, on screen (its options strip opens the
     /// equation's menu).
     pub eq_options: Option<EquationFrame>,
+    /// The other members' carets drawn last frame, by member, on screen
+    /// (`collab.setOtherCarets`).
+    pub(crate) others_drawn: Vec<(String, Rect)>,
     /// Screen rect of the selection's first line, for the floating mini toolbar.
     pub mini_anchor: Option<Rect>,
     /// The selection the mini toolbar was put away for by a click outside the document (the
@@ -431,6 +434,7 @@ impl Default for CanvasState {
             context_menu_from_keys: false,
             context_menu_at: None,
             eq_options: None,
+            others_drawn: Vec::new(),
             mini_anchor: None,
             mini_dismissed: None,
             pasted: false,
@@ -1745,6 +1749,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                 }
             }
         }
+        cursor::paint_others(app, &painter, &layout, &rects, geo.scale);
         if !math_caret
             && let Some(c) = layout.caret_on(&preview_sel(app).unwrap_or(&app.session.sel).focus, app.session.page_hint)
             && let Some(pr) = rects.get(c.page)

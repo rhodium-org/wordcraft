@@ -7269,6 +7269,75 @@ fn a_host_finds_where_another_persons_caret_is_drawn_and_nothing_here_moves() {
     }
 }
 
+/// Several writing one document at once: the host gives the others' carets once
+/// (`collab.setOtherCarets`), and the canvas draws each, named, where that place is laid out,
+/// finding it again by its paragraph's id at each frame: after a zoom and an edit above it with
+/// nothing sent again. This person's caret and selection never move for it.
+#[test]
+fn the_others_carets_are_drawn_where_their_places_are_and_follow_with_nothing_resent() {
+    let mut h = harness({
+        let mut a = app();
+        a.run("text.insert", json!({"text": "First paragraph"})).unwrap();
+        a.run("text.newParagraph", json!({})).unwrap();
+        a.run("text.insert", json!({"text": "Second paragraph"})).unwrap();
+        a
+    });
+    for _ in 0..4 {
+        h.step();
+    }
+    let a = h.state_mut();
+    let order = a.run("collab.pull", json!({"site": "a"})).unwrap()["order"].clone();
+    a.run("caret.set", json!({"pos": {"story": "body", "path": [0], "off": 3}})).unwrap();
+    let own = a.session.sel.clone();
+    let carets = json!({"carets": [
+        {"member": "b", "label": "Bea", "colour": "#1f6feb", "block": order[1], "off": 6},
+        {"member": "gone", "label": "Gone", "colour": "#000000", "block": "zz-404", "off": 0},
+    ]});
+    a.canvas.scroll_to_caret = false;
+    a.run("collab.setOtherCarets", carets).unwrap();
+    assert!(!a.canvas.scroll_to_caret, "setting the others' carets leaves the view alone");
+    let expect = |a: &mut WordApp, path: u32| {
+        let at =
+            canvas::position_screen(a, &wordcraft_doc::Pos { story: wordcraft_doc::StoryRef::Body, path: wordcraft_doc::Path(vec![path]), off: 6 })
+                .unwrap();
+        (at.0.x, at.0.y)
+    };
+    let drawn = |a: &WordApp| a.canvas.others_drawn.iter().map(|(m, r)| (m.clone(), r.center().x, r.min.y)).collect::<Vec<_>>();
+    let near = |got: &[(String, f32, f32)], want: (f32, f32)| {
+        got.len() == 1 && got[0].0 == "b" && (got[0].1 - want.0).abs() < 1.0 && (got[0].2 - want.1).abs() < 1.0
+    };
+    for _ in 0..2 {
+        h.step();
+    }
+    let a = h.state_mut();
+    let first = drawn(a);
+    assert!(near(&first, expect(a, 1)), "drawn where a caret there would be, and only the one that is here: {first:?}");
+    assert_eq!(a.session.sel, own, "this person's caret stays where it was");
+
+    // Zoomed: the same place, drawn again where it is now, with nothing sent.
+    a.run("view.zoom", json!({"value": 150})).unwrap();
+    for _ in 0..4 {
+        h.step();
+    }
+    let a = h.state_mut();
+    let zoomed = drawn(a);
+    assert!(near(&zoomed, expect(a, 1)) && zoomed != first, "{zoomed:?} after {first:?}");
+
+    // A paragraph put in above it, here and not yet pulled: the caret goes down with its paragraph.
+    a.run("caret.set", json!({"pos": {"story": "body", "path": [0], "off": 0}})).unwrap();
+    a.run("text.newParagraph", json!({})).unwrap();
+    for _ in 0..4 {
+        h.step();
+    }
+    let a = h.state_mut();
+    let moved = drawn(a);
+    assert!(near(&moved, expect(a, 2)), "{moved:?}");
+
+    a.run("collab.setOtherCarets", json!({"carets": []})).unwrap();
+    h.step();
+    assert!(h.state_mut().canvas.others_drawn.is_empty(), "[] clears them");
+}
+
 /// #2054: clicking a ribbon tab while a footer is being edited scrolled the page a little.
 #[test]
 fn ribbon_tab_click_does_not_follow_the_caret() {

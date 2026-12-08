@@ -53,6 +53,9 @@ struct State {
     /// This person's changes outside the body found while applying someone else's, for the next
     /// pull.
     pending_rest: Vec<Value>,
+    /// The other members' carets the host last gave (`collab.setOtherCarets`), drawn by the
+    /// front end and kept out of the document, its undo steps and `collab.pull`.
+    others: Vec<others::OtherCaret>,
 }
 
 /// While it lives, a new list, part or comment takes a number never used in the shared document
@@ -168,7 +171,8 @@ impl State {
                 // Too many to weigh (a whole document replaced): in order, one for one.
                 given.extend(free.into_iter().take(n).enumerate().map(|(k, (id, _))| (start + k, id)));
             } else {
-                let score: Vec<Vec<usize>> = free.iter().map(|(_, old)| (start..i).map(|at| body.get(at).map_or(0, |b| likeness(old, b))).collect()).collect();
+                let score: Vec<Vec<usize>> =
+                    free.iter().map(|(_, old)| (start..i).map(|at| body.get(at).map_or(0, |b| likeness(old, b))).collect()).collect();
                 let cell = |t: &[Vec<usize>], a: usize, b: usize| t.get(a).and_then(|r| r.get(b)).copied().unwrap_or(0);
                 let mut best = vec![vec![0usize; n + 1]; m + 1];
                 for a in 1..=m {
@@ -218,7 +222,9 @@ impl State {
             match was {
                 Some(old) if Arc::ptr_eq(&old, b) || *old == **b => {}
                 Some(_) => ops.push(json!({"op": "set", "id": id, "block": self.names.encode(&site, &**b)})),
-                None => ops.push(json!({"op": "insert", "id": id, "after": now.last().map(|(p, _)| p.clone()), "block": self.names.encode(&site, &**b)})),
+                None => {
+                    ops.push(json!({"op": "insert", "id": id, "after": now.last().map(|(p, _)| p.clone()), "block": self.names.encode(&site, &**b)}))
+                }
             }
             self.know(b, &id);
             now.push((id, b.clone()));
@@ -472,8 +478,7 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
     let body = s.doc.body.clone();
     with_state(s, |state| {
         // A paragraph `ensure_nonempty` added is this person's: the next pull says so.
-        let synced: Vec<(String, Arc<Block>)> =
-            body.iter().filter_map(|b| state.id_of(b).map(|id| (id.to_string(), b.clone()))).collect();
+        let synced: Vec<(String, Arc<Block>)> = body.iter().filter_map(|b| state.id_of(b).map(|id| (id.to_string(), b.clone()))).collect();
         state.synced = synced;
     });
     Ok(json!({"applied": remote.len()}))
@@ -676,7 +681,8 @@ fn word_changes<'a>(old: &str, new: &'a str) -> Vec<(usize, usize, &'a str)> {
             continue;
         }
         open.get_or_insert((off_a, off_b));
-        let drop_old = j == b.len() || (i < a.len() && table.get(at(i + 1, j)).copied().unwrap_or(0) >= table.get(at(i, j + 1)).copied().unwrap_or(0));
+        let drop_old =
+            j == b.len() || (i < a.len() && table.get(at(i + 1, j)).copied().unwrap_or(0) >= table.get(at(i, j + 1)).copied().unwrap_or(0));
         if drop_old {
             off_a += a.get(i).map_or(0, |w| w.len());
             i += 1;
@@ -738,6 +744,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("collab.retext", "Shared Editing: A Paragraph with Reviewed Words", "Host", retext)
             .params(r#"{"block": block, "text": string} → {block, lost} (the paragraph with its words made `text`, formatting kept outside the part that differs)"#)
             .pure(),
+        CommandSpec::new("collab.setOtherCarets", "Shared Editing: Where the Others Are", "Host", others::set)
+            .params(others::PARAMS)
+            .pure(),
         CommandSpec::new("collab.grant", "Shared Editing: They Agreed to the Undo", "Host", grant)
             .params(r#"{"redo"?: bool} → {blocks: [id]} (the next Undo, or Redo, may take back these blocks' changes by others)"#)
             .pure(),
@@ -745,6 +754,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 mod names;
+pub mod others;
 mod rest;
 #[cfg(test)]
 mod tests;
