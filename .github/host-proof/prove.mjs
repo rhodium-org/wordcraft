@@ -265,6 +265,9 @@ try {
     check('collab.apply takes others\' changes', applied.ok !== undefined, applied);
     const placed = await run('ui.positionOnScreen', { pos: { story: 'body', path: [0], off: 0 } });
     check('ui.positionOnScreen says where a caret there is drawn', ['x', 'y', 'h'].every((k) => typeof placed.ok?.[k] === 'number'), placed);
+    const others = await run('collab.setOtherCarets', { carets: [{ member: 'proof', label: 'Proof', colour: '#1f6feb', block: pulled.ok?.order?.[0], off: 0 }] });
+    const cleared = await run('collab.setOtherCarets', { carets: [] });
+    check('collab.setOtherCarets takes the others\' carets and clears them', others.ok?.carets === 1 && cleared.ok?.carets === 0, { others, cleared });
   }
 } finally {
   await writeFile(join(OUT, 'results.json'), JSON.stringify(results, null, 1));
