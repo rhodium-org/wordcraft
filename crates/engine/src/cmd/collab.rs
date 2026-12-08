@@ -171,7 +171,8 @@ impl State {
                 // Too many to weigh (a whole document replaced): in order, one for one.
                 given.extend(free.into_iter().take(n).enumerate().map(|(k, (id, _))| (start + k, id)));
             } else {
-                let score: Vec<Vec<usize>> = free.iter().map(|(_, old)| (start..i).map(|at| body.get(at).map_or(0, |b| likeness(old, b))).collect()).collect();
+                let score: Vec<Vec<usize>> =
+                    free.iter().map(|(_, old)| (start..i).map(|at| body.get(at).map_or(0, |b| likeness(old, b))).collect()).collect();
                 let cell = |t: &[Vec<usize>], a: usize, b: usize| t.get(a).and_then(|r| r.get(b)).copied().unwrap_or(0);
                 let mut best = vec![vec![0usize; n + 1]; m + 1];
                 for a in 1..=m {
@@ -221,7 +222,9 @@ impl State {
             match was {
                 Some(old) if Arc::ptr_eq(&old, b) || *old == **b => {}
                 Some(_) => ops.push(json!({"op": "set", "id": id, "block": self.names.encode(&site, &**b)})),
-                None => ops.push(json!({"op": "insert", "id": id, "after": now.last().map(|(p, _)| p.clone()), "block": self.names.encode(&site, &**b)})),
+                None => {
+                    ops.push(json!({"op": "insert", "id": id, "after": now.last().map(|(p, _)| p.clone()), "block": self.names.encode(&site, &**b)}))
+                }
             }
             self.know(b, &id);
             now.push((id, b.clone()));
@@ -475,8 +478,7 @@ fn apply(s: &mut Session, v: &Value) -> CmdResult {
     let body = s.doc.body.clone();
     with_state(s, |state| {
         // A paragraph `ensure_nonempty` added is this person's: the next pull says so.
-        let synced: Vec<(String, Arc<Block>)> =
-            body.iter().filter_map(|b| state.id_of(b).map(|id| (id.to_string(), b.clone()))).collect();
+        let synced: Vec<(String, Arc<Block>)> = body.iter().filter_map(|b| state.id_of(b).map(|id| (id.to_string(), b.clone()))).collect();
         state.synced = synced;
     });
     Ok(json!({"applied": remote.len()}))
@@ -679,7 +681,8 @@ fn word_changes<'a>(old: &str, new: &'a str) -> Vec<(usize, usize, &'a str)> {
             continue;
         }
         open.get_or_insert((off_a, off_b));
-        let drop_old = j == b.len() || (i < a.len() && table.get(at(i + 1, j)).copied().unwrap_or(0) >= table.get(at(i, j + 1)).copied().unwrap_or(0));
+        let drop_old =
+            j == b.len() || (i < a.len() && table.get(at(i + 1, j)).copied().unwrap_or(0) >= table.get(at(i, j + 1)).copied().unwrap_or(0));
         if drop_old {
             off_a += a.get(i).map_or(0, |w| w.len());
             i += 1;

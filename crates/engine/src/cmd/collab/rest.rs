@@ -88,13 +88,21 @@ impl State {
                 out
             }
             LISTS => {
-                let mut out: Vec<(String, Value)> =
-                    doc.numbering.abstracts.iter().map(|a| (format!("abs:{}", names.name_of(&site, IdKind::Abstract, a.id)), names.encode(&site, a))).collect();
+                let mut out: Vec<(String, Value)> = doc
+                    .numbering
+                    .abstracts
+                    .iter()
+                    .map(|a| (format!("abs:{}", names.name_of(&site, IdKind::Abstract, a.id)), names.encode(&site, a)))
+                    .collect();
                 out.extend(doc.numbering.nums.iter().map(|n| (format!("num:{}", names.name_of(&site, IdKind::Num, n.id)), names.encode(&site, n))));
                 out
             }
             PARTS => doc.parts.iter().map(|(id, p)| (format!("part:{}", names.name_of(&site, IdKind::Part, *id)), names.encode(&site, p))).collect(),
-            COMMENTS => doc.comments.iter().map(|(id, c)| (format!("comment:{}", names.name_of(&site, IdKind::Comment, *id)), names.encode(&site, c))).collect(),
+            COMMENTS => doc
+                .comments
+                .iter()
+                .map(|(id, c)| (format!("comment:{}", names.name_of(&site, IdKind::Comment, *id)), names.encode(&site, c)))
+                .collect(),
             _ => vec![
                 ("lastSection".into(), names.encode(&site, &doc.last_section)),
                 ("settings".into(), val(&doc.settings)),

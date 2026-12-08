@@ -89,7 +89,16 @@ fn seen(s: &Session) -> Vec<(String, Option<String>, Vec<String>)> {
                 .objects
                 .iter()
                 .filter_map(|o| match o {
-                    wordcraft_doc::InlineObject::NoteRef { id, .. } => Some(d.parts.get(id).expect("the note is here").blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect::<String>()),
+                    wordcraft_doc::InlineObject::NoteRef { id, .. } => Some(
+                        d.parts
+                            .get(id)
+                            .expect("the note is here")
+                            .blocks
+                            .iter()
+                            .filter_map(|b| b.as_para())
+                            .map(|p| p.text.clone())
+                            .collect::<String>(),
+                    ),
                     _ => None,
                 })
                 .collect();
@@ -344,7 +353,6 @@ fn typing_after_their_change_in_the_same_paragraph_is_a_step_of_its_own() {
     assert!(a.run("edit.undo", &json!({})).is_err(), "the step before it is the one they changed after");
 }
 
-
 /// `Alpha beta gamma delta` with `beta` bold, and versions of it as two people would leave it.
 fn versions_of(edits: &[(usize, usize, &str)]) -> (Value, Vec<Value>) {
     let mut s = Session::new(wordcraft_doc::Document::new());
@@ -356,7 +364,11 @@ fn versions_of(edits: &[(usize, usize, &str)]) -> (Value, Vec<Value>) {
     for (from, to, with) in edits {
         let mut v = Session::new(wordcraft_doc::Document::new());
         v.doc.body = s.doc.body.clone();
-        run(&mut v, "select.range", json!({"anchor": {"story": "body", "path": [0], "off": from}, "focus": {"story": "body", "path": [0], "off": to}}));
+        run(
+            &mut v,
+            "select.range",
+            json!({"anchor": {"story": "body", "path": [0], "off": from}, "focus": {"story": "body", "path": [0], "off": to}}),
+        );
         run(&mut v, "text.insert", json!({"text": with}));
         out.push(serde_json::to_value(&*v.doc.body[0]).unwrap());
     }
@@ -478,7 +490,16 @@ fn a_number_is_not_given_to_a_second_list() {
     let (mut a, mut b) = pair(&["One"]);
     run(&mut a, "para.numbering", json!({}));
     let first = run(&mut a, "collab.pull", json!({}));
-    let name = |out: &Value| out["doc"].as_array().unwrap().iter().filter(|op| !op["value"].is_null()).filter_map(|op| op["key"].as_str()).find(|k| k.starts_with("num:")).map(str::to_string);
+    let name = |out: &Value| {
+        out["doc"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| !op["value"].is_null())
+            .filter_map(|op| op["key"].as_str())
+            .find(|k| k.starts_with("num:"))
+            .map(str::to_string)
+    };
     let one = name(&first).expect("the list was sent");
     run(&mut b, "collab.apply", json!({"ops": first["ops"], "order": first["order"], "doc": first["doc"]}));
     run(&mut a, "edit.undo", json!({}));
@@ -539,8 +560,24 @@ fn nothing_leaves_with_this_persons_numbers_in_it() {
         let mut f = |_: IdKind, id: &mut u32| *id = shift(*id);
         doc.body.ids(&mut f);
         doc.last_section.ids(&mut f);
-        doc.parts = std::mem::take(&mut doc.parts).into_iter().map(|(id, mut p)| (shift(id), { p.ids(&mut f); p })).collect();
-        doc.comments = std::mem::take(&mut doc.comments).into_iter().map(|(id, mut c)| (shift(id), { c.ids(&mut f); c })).collect();
+        doc.parts = std::mem::take(&mut doc.parts)
+            .into_iter()
+            .map(|(id, mut p)| {
+                (shift(id), {
+                    p.ids(&mut f);
+                    p
+                })
+            })
+            .collect();
+        doc.comments = std::mem::take(&mut doc.comments)
+            .into_iter()
+            .map(|(id, mut c)| {
+                (shift(id), {
+                    c.ids(&mut f);
+                    c
+                })
+            })
+            .collect();
         std::sync::Arc::make_mut(&mut doc.styles).styles.iter_mut().for_each(|x| x.ids(&mut f));
         let lists = std::sync::Arc::make_mut(&mut doc.numbering);
         lists.abstracts.iter_mut().for_each(|x| x.ids(&mut f));
@@ -572,7 +609,8 @@ fn nothing_leaves_with_this_persons_numbers_in_it() {
     assert_eq!(d.comments.values().filter(|c| c.parent.is_some()).count(), 1);
     let header = d.last_section.headers.default.expect("the header");
     assert!(d.parts.contains_key(&header));
-    let inner = d.body.iter().find_map(|b| b.as_table()).and_then(|t| t.rows[0].cells[0].blocks[0].as_para().cloned()).expect("the paragraph in the table");
+    let inner =
+        d.body.iter().find_map(|b| b.as_table()).and_then(|t| t.rows[0].cells[0].blocks[0].as_para().cloned()).expect("the paragraph in the table");
     assert_eq!(inner.props.numbering.map(|n| n.num), Some(list), "the list inside the table");
     assert_eq!(inner.section.as_ref().and_then(|s| s.headers.default), Some(header), "the section's header named inside a paragraph");
 }
