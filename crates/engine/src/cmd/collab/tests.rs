@@ -779,3 +779,62 @@ fn a_caret_in_a_table_or_before_any_pull_is_not_drawn_and_bad_carets_are_refused
     run(&mut s, "collab.setOtherCarets", json!({"carets": [{"member": "b", "label": long, "colour": "#000", "block": order[para], "off": 0}]}));
     assert_eq!(super::others::placed(&s)[0].label.chars().count(), 64, "a long name is cut at a character");
 }
+
+fn select(s: &mut Session, anchor: (usize, usize), focus: (usize, usize)) {
+    let pos = |(b, o): (usize, usize)| json!({"story": "body", "path": [b], "off": o});
+    run(s, "select.range", json!({"anchor": pos(anchor), "focus": pos(focus)}));
+}
+
+/// Everyone sees what the others have selected: `collab.pull` says where this person's selection
+/// starts (`anchor`) beside where the caret is (`caret`, its focus), by block id, and says none
+/// when nothing is selected.
+#[test]
+fn the_pull_says_where_the_selection_is_by_block_id() {
+    let (mut a, _b) = pair(&["Alpha", "Beta", "Gamma"]);
+    let order = run(&mut a, "collab.pull", json!({}))["order"].clone();
+    caret(&mut a, 1, 2);
+    let out = run(&mut a, "collab.pull", json!({}));
+    assert_eq!(out["caret"], json!({"id": order[1], "off": 2}));
+    assert_eq!(out["anchor"], Value::Null, "nothing selected, no anchor");
+
+    // Selected backwards across paragraphs: the anchor is where it began, the caret where it is.
+    select(&mut a, (2, 3), (0, 1));
+    let out = run(&mut a, "collab.pull", json!({}));
+    assert_eq!(out["caret"], json!({"id": order[0], "off": 1}));
+    assert_eq!(out["anchor"], json!({"id": order[2], "off": 3}));
+    assert!(out["ops"].as_array().unwrap().is_empty(), "a selection is not a change to the document");
+}
+
+/// The others' selections are found by block id at each frame like their carets, and follow
+/// the text; one whose anchor's paragraph has gone is not shaded, while its caret still shows.
+#[test]
+fn the_others_selections_are_found_by_block_id_and_follow_the_text() {
+    let (mut a, mut b) = pair(&["Alpha", "Beta", "Gamma"]);
+    select(&mut b, (0, 2), (1, 3));
+    let out = run(&mut b, "collab.pull", json!({}));
+    let (at, from) = (out["caret"].clone(), out["anchor"].clone());
+    let set = |a: &mut Session, from: &Value| {
+        let carets = json!({"carets": [{"member": "b", "label": "Bea", "colour": "#1f6feb", "block": at["id"], "off": at["off"], "anchor": {"block": from["id"], "off": from["off"]}}]});
+        run(a, "collab.setOtherCarets", carets);
+    };
+    set(&mut a, &from);
+    let shown = super::others::placed(&a);
+    assert_eq!((shown[0].pos.clone(), shown[0].anchor.clone()), (Pos::body(1, 3), Some(Pos::body(0, 2))));
+
+    // A paragraph put in above both ends, here and not yet pulled: the selection moves down with
+    // them, nothing of this person's moves, and nothing is sent or undone for it.
+    caret(&mut a, 0, 0);
+    run(&mut a, "text.newParagraph", json!({}));
+    let shown = super::others::placed(&a);
+    assert_eq!((shown[0].pos.clone(), shown[0].anchor.clone()), (Pos::body(2, 3), Some(Pos::body(1, 2))));
+    assert_eq!(a.sel.focus, Pos::body(1, 0), "this person's caret is where their own typing put it");
+
+    // The anchor's paragraph is not here: the caret still shows, the selection is not shaded.
+    set(&mut a, &json!({"id": "zz-404", "off": 0}));
+    let shown = super::others::placed(&a);
+    assert_eq!((shown[0].pos.clone(), shown[0].anchor.clone()), (Pos::body(2, 3), None));
+
+    // A bad anchor is refused like a bad caret.
+    let bad = json!({"carets": [{"member": "b", "label": "Bea", "colour": "#1f6feb", "block": at["id"], "off": 1, "anchor": {"block": at["id"]}}]});
+    assert!(a.run("collab.setOtherCarets", &bad).is_err());
+}

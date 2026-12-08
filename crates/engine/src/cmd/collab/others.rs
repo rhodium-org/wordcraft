@@ -1,7 +1,9 @@
-//! SPIKE (mesh-spike): the other members' carets, drawn by the front end in its own paint pass.
+//! SPIKE (mesh-spike): the other members' carets and selections, drawn by the front end in its
+//! own paint pass.
 //!
 //! The host says where everyone else is, by block id and offset as `collab.pull` reports this
-//! person's own caret (`caret: {id, off}`), and each call replaces the whole set. The places are
+//! person's own caret (`caret: {id, off}`, and `anchor` for the selection's other end), and each
+//! call replaces the whole set. The places are
 //! kept by id and found again whenever the front end draws them, so a caret follows the others'
 //! changes, this person's own, scrolling, zoom and reflow with no round trip to the host. They are
 //! never part of the document, its undo steps, the selection or `collab.pull`.
@@ -15,7 +17,7 @@ use wordcraft_doc::{Path, Pos, StoryRef};
 use super::with_state;
 use crate::{CmdError, CmdResult, Session};
 
-pub(super) const PARAMS: &str = r##"{"carets": [{member: string, label: string, colour: string (CSS: "#rrggbb", "#rgb", "rgb(…)", "hsl(…)" or a basic name), block: id (a block id as collab.pull reports it), off: number (byte offset in that paragraph, as collab.pull's caret.off)}]} → {carets: number} (replaces every caret drawn for the others; [] clears them. One whose block is not here, or is a table, is not drawn.)"##;
+pub(super) const PARAMS: &str = r##"{"carets": [{member: string, label: string, colour: string (CSS: "#rrggbb", "#rgb", "rgb(…)", "hsl(…)" or a basic name), block: id (a block id as collab.pull reports it), off: number (byte offset in that paragraph, as collab.pull's caret.off), anchor?: {block: id, off: number} | null (the other end of their selection, as collab.pull's anchor; shaded in their colour from it to the caret)}]} → {carets: number} (replaces every caret and selection drawn for the others; [] clears them. One whose block is not here, or is a table, is not drawn; a selection whose anchor's block is not here is not shaded.)"##;
 
 /// More than any group writing one document at once; a host sending more is wrong.
 const MAX_CARETS: usize = 256;
@@ -32,6 +34,8 @@ pub struct OtherCaret {
     pub colour: Rgb,
     pub block: String,
     pub off: usize,
+    /// The other end of their selection, by block id and offset; none when nothing is selected.
+    pub anchor: Option<(String, usize)>,
 }
 
 /// Another member's caret found in this document: where it is now.
@@ -41,6 +45,8 @@ pub struct PlacedCaret {
     pub label: String,
     pub colour: Rgb,
     pub pos: Pos,
+    /// The other end of their selection, when they have one and its paragraph is here.
+    pub anchor: Option<Pos>,
 }
 
 fn text<'a>(c: &'a Value, key: &str, at: usize) -> Result<&'a str, CmdError> {
@@ -50,6 +56,12 @@ fn text<'a>(c: &'a Value, key: &str, at: usize) -> Result<&'a str, CmdError> {
         return Err(CmdError::Params(format!("collab.setOtherCarets: carets[{at}].{key} is longer than {MAX_ID_BYTES} bytes")));
     }
     Ok(v)
+}
+
+fn offset(c: &Value, what: &str) -> Result<usize, CmdError> {
+    let off =
+        c.get("off").and_then(Value::as_u64).ok_or_else(|| CmdError::Params(format!("collab.setOtherCarets: {what}.off must be a whole number")))?;
+    Ok(usize::try_from(off).unwrap_or(usize::MAX))
 }
 
 fn parse(c: &Value, at: usize) -> Result<OtherCaret, CmdError> {
@@ -65,11 +77,12 @@ fn parse(c: &Value, at: usize) -> Result<OtherCaret, CmdError> {
     let colour = text(c, "colour", at)?;
     let colour = wordcraft_formats::model::parse_color(colour)
         .ok_or_else(|| CmdError::Params(format!("collab.setOtherCarets: carets[{at}].colour `{colour}` is not a colour")))?;
-    let off = c
-        .get("off")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| CmdError::Params(format!("collab.setOtherCarets: carets[{at}].off must be a whole number")))?;
-    Ok(OtherCaret { member, label, colour, block, off: usize::try_from(off).unwrap_or(usize::MAX) })
+    let off = offset(c, &format!("carets[{at}]"))?;
+    let anchor = match c.get("anchor") {
+        None | Some(Value::Null) => None,
+        Some(a) => Some((text(a, "block", at)?.to_string(), offset(a, &format!("carets[{at}].anchor"))?)),
+    };
+    Ok(OtherCaret { member, label, colour, block, off, anchor })
 }
 
 pub(super) fn set(s: &mut Session, v: &Value) -> CmdResult {
@@ -99,7 +112,8 @@ pub fn placed(s: &Session) -> Vec<PlacedCaret> {
         // A paragraph this person changed since the last pull is a new block not yet given its
         // id. It is given it now, as `collab.apply` does, and what changed goes on the next pull:
         // otherwise someone's caret in the paragraph being typed in would go at each key.
-        let stale = state.others.iter().any(|c| !at.contains_key(&c.block) && state.synced.iter().any(|(id, _)| *id == c.block));
+        let unplaced = |id: &String| !at.contains_key(id) && state.synced.iter().any(|(s, _)| s == id);
+        let stale = state.others.iter().any(|c| unplaced(&c.block) || c.anchor.as_ref().is_some_and(|(id, _)| unplaced(id)));
         if stale {
             state.names.see(&s.doc);
             let mine = state.diff(&body);
@@ -110,10 +124,14 @@ pub fn placed(s: &Session) -> Vec<PlacedCaret> {
             .others
             .iter()
             .filter_map(|c| {
-                let i = *at.get(&c.block)?;
-                let para = body.get(i)?.as_para()?;
-                let pos = Pos { story: StoryRef::Body, path: Path::top(i), off: para.clamp(c.off) };
-                Some(PlacedCaret { member: c.member.clone(), label: c.label.clone(), colour: c.colour, pos })
+                let place = |block: &String, off: usize| -> Option<Pos> {
+                    let i = *at.get(block)?;
+                    let para = body.get(i)?.as_para()?;
+                    Some(Pos { story: StoryRef::Body, path: Path::top(i), off: para.clamp(off) })
+                };
+                let pos = place(&c.block, c.off)?;
+                let anchor = c.anchor.as_ref().and_then(|(block, off)| place(block, *off));
+                Some(PlacedCaret { member: c.member.clone(), label: c.label.clone(), colour: c.colour, pos, anchor })
             })
             .collect()
     })

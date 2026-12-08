@@ -203,6 +203,9 @@ pub struct CanvasState {
     /// The other members' carets drawn last frame, by member, on screen
     /// (`collab.setOtherCarets`).
     pub(crate) others_drawn: Vec<(String, Rect)>,
+    /// The other members' selections shaded last frame, by member, on screen, one rect a line
+    /// piece (`collab.setOtherCarets`).
+    pub(crate) others_shaded: Vec<(String, Rect)>,
     /// Screen rect of the selection's first line, for the floating mini toolbar.
     pub mini_anchor: Option<Rect>,
     /// The selection the mini toolbar was put away for by a click outside the document (the
@@ -435,6 +438,7 @@ impl Default for CanvasState {
             context_menu_at: None,
             eq_options: None,
             others_drawn: Vec::new(),
+            others_shaded: Vec::new(),
             mini_anchor: None,
             mini_dismissed: None,
             pasted: false,
@@ -1624,6 +1628,10 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                 }
             }
         }
+        // The other members' selections (`collab.setOtherCarets`), under this person's own. Their
+        // places are found once a frame; their carets are drawn with this person's below.
+        let others = wordcraft_engine::cmd::collab::others::placed(&app.session);
+        cursor::paint_others_selections(app, &painter, &layout, &rects, geo.scale, &others);
         // Selection (a selected object shows its frame instead): whole table cells shade the
         // cells (an empty one too), a column selection each row's piece, text running into or
         // across a table the whole cells of the rows it takes.
@@ -1749,7 +1757,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
                 }
             }
         }
-        cursor::paint_others(app, &painter, &layout, &rects, geo.scale);
+        cursor::paint_others(app, &painter, &layout, &rects, geo.scale, others);
         if !math_caret
             && let Some(c) = layout.caret_on(&preview_sel(app).unwrap_or(&app.session.sel).focus, app.session.page_hint)
             && let Some(pr) = rects.get(c.page)

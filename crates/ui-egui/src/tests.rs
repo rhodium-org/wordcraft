@@ -7338,6 +7338,66 @@ fn the_others_carets_are_drawn_where_their_places_are_and_follow_with_nothing_re
     assert!(h.state_mut().canvas.others_drawn.is_empty(), "[] clears them");
 }
 
+/// Another member's selection is shaded in their colour from its anchor to their caret, across
+/// paragraphs, found again by paragraph id at each frame: after an edit above it, with nothing
+/// sent again. Painting it renders no page again and asks for no frame beyond the caret's blink.
+#[test]
+fn the_others_selections_are_shaded_where_they_are_and_cost_no_extra_frames() {
+    let mut h = harness({
+        let mut a = app();
+        a.run("text.insert", json!({"text": "First paragraph"})).unwrap();
+        a.run("text.newParagraph", json!({})).unwrap();
+        a.run("text.insert", json!({"text": "Second paragraph"})).unwrap();
+        a
+    });
+    h.run_steps(4);
+    let a = h.state_mut();
+    let order = a.run("collab.pull", json!({"site": "a"})).unwrap()["order"].clone();
+    a.run("caret.set", json!({"pos": {"story": "body", "path": [0], "off": 0}})).unwrap();
+    let own = a.session.sel.clone();
+    h.run_steps(4);
+    let causes = |h: &egui_kittest::Harness<'static, WordApp>| {
+        let mut c: Vec<String> = h.ctx.repaint_causes().iter().map(|c| format!("{}:{}", c.file, c.line)).collect();
+        c.sort();
+        c
+    };
+    let before = causes(&h);
+    let rasters = h.state().canvas.rasters;
+    let a = h.state_mut();
+    let carets = json!({"carets": [
+        {"member": "b", "label": "Bea", "colour": "#1f6feb", "block": order[1], "off": 6, "anchor": {"block": order[0], "off": 6}},
+    ]});
+    a.run("collab.setOtherCarets", carets).unwrap();
+    h.run_steps(3);
+    assert_eq!(causes(&h), before, "nothing asks for a frame that didn't before the others' selections");
+    assert_eq!(h.state().canvas.rasters, rasters, "no page is rendered again for the others' selections");
+    let a = h.state_mut();
+    let screen = |a: &mut WordApp, path: u32| {
+        canvas::position_screen(a, &wordcraft_doc::Pos { story: wordcraft_doc::StoryRef::Body, path: wordcraft_doc::Path(vec![path]), off: 6 })
+            .unwrap()
+            .0
+    };
+    let shaded = |a: &WordApp| a.canvas.others_shaded.iter().map(|(m, r)| (m.clone(), *r)).collect::<Vec<_>>();
+    let check = |a: &mut WordApp, first: u32| {
+        let got = shaded(a);
+        let (from, to) = (screen(a, first), screen(a, first + 1));
+        assert!(got.len() == 2 && got.iter().all(|(m, _)| m == "b"), "one piece a line, both Bea's: {got:?}");
+        assert!((got[0].1.min.x - from.x).abs() < 1.0 && got[0].1.min.y <= from.y + 1.0, "starts at the anchor {from:?}: {got:?}");
+        assert!((got[1].1.max.x - to.x).abs() < 1.0 && got[1].1.max.y >= to.y, "ends at the caret {to:?}: {got:?}");
+    };
+    check(a, 0);
+    assert_eq!(a.session.sel, own, "this person's caret stays where it was");
+
+    // A paragraph put in above it, here and not yet pulled: the shading goes down with it.
+    a.run("text.newParagraph", json!({})).unwrap();
+    h.run_steps(4);
+    check(h.state_mut(), 1);
+
+    h.state_mut().run("collab.setOtherCarets", json!({"carets": []})).unwrap();
+    h.step();
+    assert!(h.state().canvas.others_shaded.is_empty(), "[] clears them");
+}
+
 /// #2054: clicking a ribbon tab while a footer is being edited scrolled the page a little.
 #[test]
 fn ribbon_tab_click_does_not_follow_the_caret() {
