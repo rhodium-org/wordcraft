@@ -550,8 +550,8 @@ fn nothing_leaves_with_this_persons_numbers_in_it() {
         doc.comments.insert(first + 1, wordcraft_doc::Comment { parent: Some(first), ..comment });
         let section = doc.last_section.clone();
         let table = doc.body.iter().position(|b| b.as_table().is_some()).expect("a table");
-        let wordcraft_doc::Block::Table(t) = std::sync::Arc::make_mut(&mut doc.body[table]) else { unreachable!() };
-        let wordcraft_doc::Block::Para(inner) = std::sync::Arc::make_mut(&mut t.rows[0].cells[0].blocks[0]) else { unreachable!() };
+        let wordcraft_doc::Block::Table(t) = std::sync::Arc::make_mut(&mut doc.body[table]) else { panic!("a table") };
+        let wordcraft_doc::Block::Para(inner) = std::sync::Arc::make_mut(&mut t.rows[0].cells[0].blocks[0]) else { panic!("a paragraph") };
         inner.props.numbering = Some(wordcraft_doc::props::NumRef { num: list, level: 0 });
         inner.section = Some(Box::new(section));
     }
