@@ -326,3 +326,40 @@ fn the_host_hears_which_document_is_shown() {
     assert_eq!((back.id, back.name.as_deref()), (first.id, Some("Report.docx")));
     assert!(back.documents.contains(&first.id) && back.documents.contains(&new.id), "both are open: {back:?}");
 }
+
+/// A host page shows WordCraft as part of its own product: no community (Discord) button in the
+/// title bar or link in the backstage, while the app outside a host keeps it, as the user set.
+#[test]
+fn a_host_page_shows_no_community_button() {
+    let alone = WordApp::new(Session::new(wordcraft_doc::Document::new()), Services::default());
+    assert!(alone.shows_community(), "outside a host the button shows, as before");
+    let (mut app, ..) = hosted(false, Rc::new(std::cell::Cell::new(false)));
+    assert!(app.ui.show_discord, "the user's own setting is left as it was");
+    assert!(!app.shows_community(), "a host page shows none");
+    app.ui.show_discord = false;
+    assert!(!app.shows_community());
+}
+
+/// A host page that names the user (`file.setAuthor` once it knows the name) is told the name
+/// back, and hears a new one the person gives in the app (File › Options sets it directly). The
+/// account button's initials are the given name's.
+#[test]
+fn the_host_hears_the_users_name_and_a_change_made_in_the_app() {
+    let heard = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = heard.clone();
+    let services = Services {
+        host_save: Some(Box::new(|_: &str, _: &[u8], _: bool| Ok(()))),
+        on_author: Some(Box::new(move |name: &str| log.borrow_mut().push(name.to_string()))),
+        ..Default::default()
+    };
+    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::new()), services);
+    app.report_dirty();
+    assert_eq!(heard.borrow().last().map(String::as_str), Some(wordcraft_engine::DEFAULT_AUTHOR));
+    app.run("file.setAuthor", json!({"name": "Ana Lima"})).unwrap();
+    app.report_dirty();
+    assert_eq!(heard.borrow().last().map(String::as_str), Some("Ana Lima"));
+    assert_eq!(app.session.user_initials(), "AL", "the account button shows the host's name, not WU");
+    app.session.author = "Ana Lima Costa".into();
+    app.report_dirty();
+    assert_eq!(heard.borrow().last().map(String::as_str), Some("Ana Lima Costa"));
+}

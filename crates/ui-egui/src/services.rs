@@ -64,6 +64,10 @@ pub struct Services {
     /// so a host page that keeps documents for the app knows which one its controls are about.
     /// Called every frame; the host repeats nothing it already said.
     pub on_document: Option<Box<dyn Fn(&ShownDocument)>>,
+    /// Web, hosted: told the user's name (`file.setAuthor`, File › Options) after each pass, so a
+    /// host page that named the user hears when they change it in the app. Called every frame;
+    /// the host repeats nothing it already said.
+    pub on_author: Option<Box<dyn Fn(&str)>>,
     /// Web: hand PDF bytes to the browser's print dialog (no download or intermediate file).
     /// Desktop uses `print_native` instead. An error means nothing was opened.
     pub print: Option<Box<dyn Fn(&[u8]) -> Result<(), String>>>,

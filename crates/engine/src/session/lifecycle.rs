@@ -3,6 +3,10 @@ use super::prefs::Prefs;
 use super::view::ViewState;
 use super::{Arc, DocState, Document, ImeEditOutcome, Registry, Session, Value};
 
+/// The user name until someone gives one (File › Options › User name, `file.setAuthor`, or a
+/// host page): what the title bar's account button asks to have changed.
+pub const DEFAULT_AUTHOR: &str = "WordCraft User";
+
 impl Session {
     /// Queue a request for the front end. A headless session never drains the queue, so only
     /// the newest [`MAX_UI_REQUESTS`] are kept.
@@ -104,7 +108,7 @@ impl Session {
             goal_x,
             page_hint,
             registry,
-            author: "WordCraft User".into(),
+            author: DEFAULT_AUTHOR.into(),
             initials: String::new(),
             painter: None,
             status: String::new(),

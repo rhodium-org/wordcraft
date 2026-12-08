@@ -386,11 +386,17 @@ pub fn title_bar(app: &mut WordApp, ui: &mut Ui) {
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Account")));
                         let initials: String = app.session.user_initials().chars().take(2).collect();
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, initials, semibold(10.5), t.on_accent);
-                        if resp.on_hover_text(format!("{} — set your name in File › Options", app.session.author)).clicked() {
+                        // A name already given (by the person or a host page) is shown, not asked for.
+                        let tip = if app.session.author == wordcraft_engine::DEFAULT_AUTHOR {
+                            format!("{} — set your name in File › Options", app.session.author)
+                        } else {
+                            format!("{} — File › Options", app.session.author)
+                        };
+                        if resp.on_hover_text(tip).clicked() {
                             let _ = app.run("ui.backstage", json!({"value": true, "page": "options", "pane": "general"}));
                         }
                         ui.add_space(8.0);
-                        if app.ui.show_discord {
+                        if app.shows_community() {
                             let (r, resp) = ui.allocate_exact_size(vec2(84.0, 22.0), Sense::click());
                             ui.painter().rect_filled(r, 11.0, if resp.hovered() { t.accent_text } else { t.accent });
                             icons::paint(

@@ -126,6 +126,11 @@ impl Ext {
         self.post("document", &fields, None)
     }
 
+    /// `author`: the user's name, as it signs comments and tracked changes.
+    pub fn post_author(&self, name: &str) -> Result<(), String> {
+        self.post("author", &[("name", JsValue::from(name))], None)
+    }
+
     /// `open-request`: ask the host for a document from `place` (`key`: one it said lived there).
     pub fn post_open_request(&self, place: &str, key: Option<&str>) -> Result<(), String> {
         let mut fields = vec![("place", JsValue::from(place))];

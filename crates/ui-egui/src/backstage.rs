@@ -56,11 +56,11 @@ fn back_chevron_c(band_min_x: f32, center_y: f32, fullscreen: bool, content_left
 }
 
 /// The bottom of the backstage menu: About, and the community link unless the user turned the
-/// community button off — the title bar pill honors the same setting, so the menu hides the
-/// link with it.
+/// community button off or a host page shows WordCraft — the title bar pill honors the same,
+/// so the menu hides the link with it ([`WordApp::shows_community`]).
 fn bottom_links(app: &WordApp) -> Vec<(&'static str, &'static str)> {
     let mut links = vec![("About", "about")];
-    if app.ui.show_discord {
+    if app.shows_community() {
         links.push(("Discord community", "discord"));
     }
     links

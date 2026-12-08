@@ -411,6 +411,13 @@ impl WordApp {
         None
     }
 
+    /// The community (Discord) button in the title bar and its link in the backstage: shown
+    /// unless the user turned it off, and never in a host page, whose own page is the product
+    /// the person came to; WordCraft's community is not theirs to send them to.
+    pub(crate) fn shows_community(&self) -> bool {
+        self.ui.show_discord && self.services.host_save.is_none()
+    }
+
     /// Web, hosted: whether the host page says it writes Save back in place ([`Services::host_rewrites`]).
     pub(crate) fn host_rewrites(&self) -> bool {
         self.services.download.is_some() && self.services.host_save.is_some() && self.services.host_rewrites.as_ref().is_some_and(|f| f())
