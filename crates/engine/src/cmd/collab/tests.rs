@@ -838,3 +838,200 @@ fn the_others_selections_are_found_by_block_id_and_follow_the_text() {
     let bad = json!({"carets": [{"member": "b", "label": "Bea", "colour": "#1f6feb", "block": at["id"], "off": 1, "anchor": {"block": at["id"]}}]});
     assert!(a.run("collab.setOtherCarets", &bad).is_err());
 }
+
+fn b64(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// A small picture of one colour, as PNG.
+fn png(rgb: [u8; 3]) -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(8, 6, image::Rgb(rgb));
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+    out
+}
+
+/// The bytes of every picture the body shows, in order: what a reader sees, whatever the keys.
+fn pictures(s: &Session) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for p in s.doc.body.iter().filter_map(|b| b.as_para()) {
+        for o in &p.objects {
+            if let wordcraft_doc::InlineObject::Image { media, .. } = o {
+                out.push(s.doc.media.get(media).map(|b| b.to_vec()).unwrap_or_default());
+            }
+        }
+    }
+    out
+}
+
+/// Page 1 as exported, its pixels.
+fn page_pixels(s: &Session) -> Vec<u8> {
+    let l = s.export_layout();
+    wordcraft_render::render_page(&s.doc, &l.pages[0], 1.0, &Default::default()).pixels
+}
+
+/// The picture entries of a pull's `doc`.
+fn picture_entries(out: &Value) -> Vec<Value> {
+    out["doc"].as_array().unwrap().iter().filter(|e| e["key"].as_str().unwrap().starts_with("media:")).cloned().collect()
+}
+
+#[test]
+fn an_icon_reaches_the_other_and_looks_the_same() {
+    let (mut a, mut b) = pair(&["Sun: "]);
+    caret(&mut a, 0, 5);
+    run(&mut a, "insert.icon", json!({"id": "sun"}));
+    let out = run(&mut a, "collab.pull", json!({}));
+    let entries = picture_entries(&out);
+    assert_eq!(entries.len(), 1, "the icon goes with its block");
+    // The size of one default (72 pt) icon's entry, as it leaves.
+    let raw = a.doc.media.values().next().unwrap().len();
+    eprintln!("insert.icon 72 pt: {raw} bytes of PNG; entry {} bytes as JSON", serde_json::to_string(&entries[0]).unwrap().len());
+    run(&mut b, "collab.apply", json!({"ops": out["ops"], "order": out["order"], "doc": out["doc"]}));
+    assert_eq!(pictures(&b), pictures(&a));
+    assert!(!pictures(&b)[0].is_empty(), "the bytes came");
+    assert_eq!(page_pixels(&b), page_pixels(&a), "and it looks the same");
+    assert_eq!(picture_entries(&run(&mut a, "collab.pull", json!({}))), Vec::<Value>::new(), "sent once");
+}
+
+#[test]
+fn a_picture_reaches_the_other_and_looks_the_same() {
+    let (mut a, mut b) = pair(&["A picture: "]);
+    caret(&mut a, 0, 11);
+    run(&mut a, "insert.picture", json!({"data": b64(&png([200, 30, 30])), "width": 60}));
+    ship_all(&mut a, &mut b);
+    assert_eq!(pictures(&b), vec![png([200, 30, 30])]);
+    assert_eq!(page_pixels(&b), page_pixels(&a));
+    // Its block, changed by the other, comes back naming the picture this person holds.
+    caret(&mut b, 0, 0);
+    run(&mut b, "text.insert", json!({"text": "Here. "}));
+    ship_all(&mut b, &mut a);
+    assert_eq!(texts(&a), texts(&b));
+    assert_eq!(pictures(&a), vec![png([200, 30, 30])]);
+    assert_eq!(a.doc.media.len(), 1, "held once, not again under its name");
+}
+
+#[test]
+fn a_shape_reaches_the_other_and_looks_the_same() {
+    let (mut a, mut b) = pair(&["A star: "]);
+    caret(&mut a, 0, 8);
+    run(&mut a, "insert.shape", json!({"kind": "star", "width": 60, "height": 60}));
+    ship_all(&mut a, &mut b);
+    assert_eq!(b.doc.body, a.doc.body);
+    assert_eq!(page_pixels(&b), page_pixels(&a));
+}
+
+#[test]
+fn two_who_each_insert_a_picture_at_once_both_keep_theirs() {
+    let (mut a, mut b) = pair(&["One", "Two"]);
+    caret(&mut a, 0, 3);
+    caret(&mut b, 1, 3);
+    let data = |c| b64(&png(c));
+    run(&mut a, "insert.picture", json!({"data": data([255, 0, 0])}));
+    run(&mut b, "insert.picture", json!({"data": data([0, 0, 255])}));
+    // Each holds theirs under the same key of their own.
+    assert_eq!(a.doc.media.keys().collect::<Vec<_>>(), b.doc.media.keys().collect::<Vec<_>>());
+    let (from_a, from_b) = (run(&mut a, "collab.pull", json!({})), run(&mut b, "collab.pull", json!({})));
+    run(&mut b, "collab.apply", json!({"ops": from_a["ops"], "order": from_a["order"], "doc": from_a["doc"]}));
+    run(&mut a, "collab.apply", json!({"ops": from_b["ops"], "order": from_b["order"], "doc": from_b["doc"]}));
+    assert_eq!(pictures(&a), vec![png([255, 0, 0]), png([0, 0, 255])]);
+    assert_eq!(pictures(&b), pictures(&a));
+}
+
+#[test]
+fn a_block_that_comes_before_its_picture_shows_it_once_it_has() {
+    let (mut a, mut b) = pair(&["x"]);
+    run(&mut a, "insert.picture", json!({"data": b64(&png([0, 160, 0]))}));
+    let out = run(&mut a, "collab.pull", json!({}));
+    run(&mut b, "collab.apply", json!({"ops": out["ops"], "order": out["order"]}));
+    assert_eq!(pictures(&b), vec![Vec::<u8>::new()], "named, not here yet");
+    run(&mut b, "collab.apply", json!({"ops": [], "doc": out["doc"]}));
+    assert_eq!(pictures(&b), vec![png([0, 160, 0])]);
+    assert_eq!(page_pixels(&b), page_pixels(&a));
+}
+
+#[test]
+fn undo_after_their_picture_came_leaves_it_showing() {
+    let (mut a, mut b) = pair(&["One", "Two"]);
+    caret(&mut b, 1, 3);
+    run(&mut b, "text.insert", json!({"text": " more"}));
+    caret(&mut a, 0, 0);
+    run(&mut a, "insert.picture", json!({"data": b64(&png([9, 9, 200]))}));
+    ship_all(&mut a, &mut b);
+    run(&mut b, "edit.undo", json!({}));
+    assert_eq!(texts(&b)[1], "Two", "their own typing went");
+    assert_eq!(pictures(&b), vec![png([9, 9, 200])], "their picture stays, bytes and all");
+    run(&mut b, "edit.redo", json!({}));
+    assert_eq!(pictures(&b), vec![png([9, 9, 200])]);
+}
+
+#[test]
+fn a_joiner_is_given_every_picture_the_document_shows() {
+    let mut a = Session::new(wordcraft_doc::Document::new());
+    run(&mut a, "collab.pull", json!({"site": "a"}));
+    run(&mut a, "insert.icon", json!({"id": "sun"}));
+    run(&mut a, "collab.pull", json!({}));
+    // Long after the icon went out, someone joins from a pull of everything.
+    let b = join(&mut a);
+    assert_eq!(pictures(&b), pictures(&a));
+    assert!(!pictures(&b)[0].is_empty());
+}
+
+#[test]
+fn a_picture_whose_bytes_are_not_its_name_is_refused() {
+    let (_, mut b) = pair(&["x"]);
+    let bytes = png([1, 2, 3]);
+    let name = format!("{}.png", "0".repeat(64));
+    let data = b64(&bytes);
+    for (key, value) in [
+        (format!("media:{name}"), json!(data)),
+        ("media:image1.png".to_string(), json!(data)),
+        (format!("media:{name}"), json!("not base64!")),
+        (format!("media:{name}"), Value::Null),
+    ] {
+        let e = b.run("collab.apply", &json!({"ops": [], "doc": [{"key": key, "value": value}]})).unwrap_err();
+        assert!(e.to_string().contains("media:"), "{e}");
+    }
+    assert!(b.doc.media.is_empty());
+}
+
+#[test]
+fn two_who_each_give_a_shape_a_drawing_id_at_once_both_keep_theirs_glued() {
+    use wordcraft_doc::InlineObject;
+    let (mut a, mut b) = pair(&["One", "Two"]);
+    // Each glues a connector to a shape of their own, both given drawing id 1 here.
+    for (s, at) in [(&mut a, 0usize), (&mut b, 1usize)] {
+        caret(s, at, 3);
+        run(s, "insert.shape", json!({"kind": "rectangle"}));
+        run(s, "insert.shape", json!({"kind": "straightConnector"}));
+        let block = std::sync::Arc::make_mut(&mut s.doc.body[at]);
+        let wordcraft_doc::Block::Para(p) = block else { panic!("a paragraph") };
+        let mut shapes = p.objects.iter_mut().filter_map(|o| match o {
+            InlineObject::Shape { extra, .. } => Some(extra),
+            _ => None,
+        });
+        shapes.next().unwrap().id = 1;
+        shapes.next().unwrap().start = Some(wordcraft_doc::connector::ConnEnd { id: 1, site: 0 });
+        p.touch();
+    }
+    let (from_a, from_b) = (run(&mut a, "collab.pull", json!({})), run(&mut b, "collab.pull", json!({})));
+    run(&mut b, "collab.apply", json!({"ops": from_a["ops"], "order": from_a["order"], "doc": from_a["doc"]}));
+    run(&mut a, "collab.apply", json!({"ops": from_b["ops"], "order": from_b["order"], "doc": from_b["doc"]}));
+    for s in [&a, &b] {
+        // Per paragraph: the shape's id and what its connector is glued to.
+        let glue: Vec<(u32, u32)> = s
+            .doc
+            .body
+            .iter()
+            .filter_map(|b| b.as_para())
+            .map(|p| {
+                let extras: Vec<_> =
+                    p.objects.iter().filter_map(|o| if let InlineObject::Shape { extra, .. } = o { Some(extra) } else { None }).collect();
+                (extras[0].id, extras[1].start.unwrap().id)
+            })
+            .collect();
+        assert_eq!(glue[0].0, glue[0].1, "each connector is glued to the shape beside it");
+        assert_eq!(glue[1].0, glue[1].1);
+        assert_ne!(glue[0].0, glue[1].0, "and the two shapes have ids of their own");
+    }
+}

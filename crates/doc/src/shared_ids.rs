@@ -4,13 +4,19 @@
 //! and a comment are each named by a number, and other parts of the document hold that number.
 //! [`Ids::ids`] hands every such number to a function that may change it, in an order that is
 //! the same for the same content. Shared editing uses it to change one person's numbers for
-//! names that are unique everywhere, and back.
+//! names that are unique everywhere, and back. A shape's drawing id, and the ids a connector's
+//! ends are glued to, are numbers of this kind too ([`IdKind::Drawing`]).
 //!
-//! Not visited: revision indexes, permission ranges, drawing ids and picture names.
+//! [`Ids::media`] does the same for the pictures a value shows: every [`crate::Document::media`]
+//! key in it, which shared editing changes for a name made from the picture's bytes.
+//!
+//! Not visited: revision indexes, permission ranges, and the parts an object kept from its file
+//! names (`Embedded::refs`, kept in `Document::passthrough`).
 
 use std::sync::Arc;
 
 use super::block::{Block, Blocks};
+use super::graphic::GraphicItem;
 use super::numbering::{AbstractNum, Num};
 use super::para::{InlineObject, Paragraph};
 use super::parts::{NoteSeparators, Part};
@@ -30,17 +36,26 @@ pub enum IdKind {
     Abstract,
     /// A key of `Document::comments`.
     Comment,
+    /// A shape's drawing id (`ShapeExtra::id`), which a connector's ends name (`ConnEnd::id`).
+    Drawing,
 }
 
 /// Given each number with what it names.
 pub type Visit<'a> = &'a mut dyn FnMut(IdKind, &mut u32);
 
+/// Given each picture's `Document::media` key.
+pub type VisitMedia<'a> = &'a mut dyn FnMut(&mut String);
+
 /// The deepest a group of shapes is followed into.
 const MAX_GROUP_DEPTH: usize = 8;
 
 pub trait Ids {
-    /// Every number in `self` that names a list, a list definition, a part or a comment.
+    /// Every number in `self` that names a list, a list definition, a part, a comment or a
+    /// drawing.
     fn ids(&mut self, f: Visit);
+
+    /// Every picture key in `self`. Nothing, for what shows no pictures.
+    fn media(&mut self, _f: VisitMedia) {}
 }
 
 fn numbering(p: &mut ParaProps, f: Visit) {
@@ -62,9 +77,18 @@ fn header_set(h: &mut HeaderSet, f: Visit) {
 
 fn object(o: &mut InlineObject, depth: usize, f: Visit) {
     match o {
-        InlineObject::Shape { story, .. } => {
+        InlineObject::Shape { story, extra, .. } => {
             if let Some(id) = story {
                 f(IdKind::Part, id);
+            }
+            // 0 is "no drawing id", not one.
+            if extra.id != 0 {
+                f(IdKind::Drawing, &mut extra.id);
+            }
+            for end in [&mut extra.start, &mut extra.end].into_iter().flatten() {
+                if end.id != 0 {
+                    f(IdKind::Drawing, &mut end.id);
+                }
             }
         }
         InlineObject::Group { children, .. } => {
@@ -95,7 +119,54 @@ fn object(o: &mut InlineObject, depth: usize, f: Visit) {
     }
 }
 
+fn object_media(o: &mut InlineObject, depth: usize, f: VisitMedia) {
+    match o {
+        InlineObject::Image { media, .. } => f(media),
+        InlineObject::Graphic { graphic, .. } => {
+            // Copied only when it shows a picture: most charts and diagrams share theirs.
+            if graphic.items.iter().any(|i| matches!(i, GraphicItem::Image { .. })) {
+                for i in &mut Arc::make_mut(graphic).items {
+                    if let GraphicItem::Image { media, .. } = i {
+                        f(media);
+                    }
+                }
+            }
+        }
+        InlineObject::Group { children, .. } => {
+            if depth < MAX_GROUP_DEPTH {
+                for c in children {
+                    object_media(&mut c.obj, depth + 1, f);
+                }
+            }
+        }
+        // Every other kind is named here so that a new one is a decision, not an oversight.
+        InlineObject::Shape { .. }
+        | InlineObject::NoteRef { .. }
+        | InlineObject::CommentStart { .. }
+        | InlineObject::CommentEnd { .. }
+        | InlineObject::Field { .. }
+        | InlineObject::FieldStart { .. }
+        | InlineObject::FieldEnd
+        | InlineObject::ControlStart { .. }
+        | InlineObject::ControlEnd
+        | InlineObject::BookmarkStart { .. }
+        | InlineObject::BookmarkEnd { .. }
+        | InlineObject::PermStart { .. }
+        | InlineObject::PermEnd { .. }
+        | InlineObject::Equation { .. }
+        | InlineObject::Ruby { .. }
+        | InlineObject::PositionalTab { .. }
+        | InlineObject::Opaque { .. } => {}
+    }
+}
+
 impl Ids for Paragraph {
+    fn media(&mut self, f: VisitMedia) {
+        for o in &mut self.objects {
+            object_media(o, 0, f);
+        }
+    }
+
     fn ids(&mut self, f: Visit) {
         numbering(&mut self.props, f);
         for o in &mut self.objects {
@@ -119,6 +190,28 @@ impl Ids for SectionProps {
 }
 
 impl Ids for Block {
+    fn media(&mut self, f: VisitMedia) {
+        let mut todo = vec![self];
+        while let Some(b) = todo.pop() {
+            match b {
+                Block::Para(p) => p.media(f),
+                Block::Table(t) => {
+                    let mut inner: Vec<&mut Block> = Vec::new();
+                    for row in t.rows.iter_mut() {
+                        for cell in row.cells.iter_mut() {
+                            if let Some(pic) = cell.props.picture.as_deref_mut() {
+                                f(&mut pic.media);
+                            }
+                            inner.extend(cell.blocks.iter_mut().map(Arc::make_mut));
+                        }
+                    }
+                    inner.reverse();
+                    todo.extend(inner);
+                }
+            }
+        }
+    }
+
     fn ids(&mut self, f: Visit) {
         // Its own stack: tables however deeply nested, in document order.
         let mut todo = vec![self];
@@ -146,9 +239,19 @@ impl Ids for Blocks {
             Arc::make_mut(b).ids(f);
         }
     }
+
+    fn media(&mut self, f: VisitMedia) {
+        for b in self.iter_mut() {
+            Arc::make_mut(b).media(f);
+        }
+    }
 }
 
 impl Ids for Part {
+    fn media(&mut self, f: VisitMedia) {
+        self.blocks.media(f);
+    }
+
     fn ids(&mut self, f: Visit) {
         self.blocks.ids(f);
         if let Some(next) = self.body.next.as_mut() {
@@ -199,12 +302,36 @@ impl Ids for NoteSeparators {
             blocks.ids(f);
         }
     }
+
+    fn media(&mut self, f: VisitMedia) {
+        let NoteSeparators { separator, continuation_separator, continuation_notice } = self;
+        for blocks in [separator, continuation_separator, continuation_notice].into_iter().flatten() {
+            blocks.media(f);
+        }
+    }
 }
 
 impl Ids for Vec<BuildingBlock> {
     fn ids(&mut self, f: Visit) {
         for b in self.iter_mut() {
             b.blocks.ids(f);
+        }
+    }
+
+    fn media(&mut self, f: VisitMedia) {
+        for b in self.iter_mut() {
+            b.blocks.media(f);
+        }
+    }
+}
+
+/// The page's background picture.
+impl Ids for crate::Settings {
+    fn ids(&mut self, _f: Visit) {}
+
+    fn media(&mut self, f: VisitMedia) {
+        if let Some(p) = self.page_picture.as_mut() {
+            f(&mut p.media);
         }
     }
 }

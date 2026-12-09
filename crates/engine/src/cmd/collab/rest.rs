@@ -4,7 +4,8 @@
 //! others as entries by key, each replaced whole: one for each style (`style:<id>`), list
 //! definition (`abs:<id>`), list (`num:<id>`), part (`part:<id>`) and comment (`comment:<id>`),
 //! and one for each of the rest by name. Two people who change the same entry at once: the host
-//! keeps one. Pictures and parts kept from the file as they were are not carried.
+//! keeps one. Pictures go as entries of their own (`media:<name>`, see `media`); parts kept from
+//! the file as they were (`Document::passthrough`) are not carried.
 //!
 //! In an entry and in its key, a list, a part and a comment go by names unique everywhere,
 //! not by this person's numbers for them (see `names`), so two made at once are never taken
@@ -37,6 +38,8 @@ const LISTS: u8 = 1;
 const PARTS: u8 = 2;
 const COMMENTS: u8 = 3;
 const SINGLES: u8 = 4;
+/// Pictures: never among the entries here (see `media`), and never taken away.
+const MEDIA: u8 = 5;
 
 /// The gap left between the places of two styles or lists, for ones added between them later.
 const GAP: u64 = 1 << 20;
@@ -47,6 +50,7 @@ fn group(key: &str) -> u8 {
         Some("abs" | "num") => LISTS,
         Some("part") => PARTS,
         Some("comment") => COMMENTS,
+        Some("media") => MEDIA,
         _ if key == "styles" => STYLES,
         _ => SINGLES,
     }
@@ -105,7 +109,8 @@ impl State {
                 .collect(),
             _ => vec![
                 ("lastSection".into(), names.encode(&site, &doc.last_section)),
-                ("settings".into(), val(&doc.settings)),
+                // The page's background picture goes by its name.
+                ("settings".into(), names.encode(&site, &doc.settings)),
                 ("core".into(), val(&doc.core)),
                 ("sources".into(), val(&doc.sources)),
                 ("customProps".into(), val(&doc.custom_props)),
@@ -135,6 +140,7 @@ impl State {
                     (Some("num"), _) => val(&names.decode::<Num>(v).map_err(|e| bad(key, e))?),
                     (Some("part"), _) => val(&names.decode::<Part>(v).map_err(|e| bad(key, e))?),
                     (Some("comment"), _) => val(&names.decode::<Comment>(v).map_err(|e| bad(key, e))?),
+                    (_, "settings") => val(&names.decode::<wordcraft_doc::Settings>(v).map_err(|e| bad(key, e))?),
                     (_, "lastSection") => val(&names.decode::<SectionProps>(v).map_err(|e| bad(key, e))?),
                     (_, "footnoteSeparators" | "endnoteSeparators") => val(&names.decode::<NoteSeparators>(v).map_err(|e| bad(key, e))?),
                     (_, "glossary") => val(&names.decode::<Vec<BuildingBlock>>(v).map_err(|e| bad(key, e))?),
@@ -276,6 +282,8 @@ impl State {
 pub(super) fn parse(v: &Value) -> Result<Vec<Op>, CmdError> {
     let Some(list) = v.get("doc").and_then(Value::as_array) else { return Ok(Vec::new()) };
     list.iter()
+        // Pictures are taken in by `media`.
+        .filter(|op| op.get("key").and_then(Value::as_str).is_none_or(|k| group(k) != MEDIA))
         .map(|op| {
             let key = op.get("key").and_then(Value::as_str).ok_or_else(|| CmdError::Params("collab.apply: a doc entry without a key".into()))?;
             let value = op.get("value").filter(|v| !v.is_null()).cloned();
