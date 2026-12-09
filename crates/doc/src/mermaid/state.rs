@@ -85,20 +85,21 @@ impl Build {
                 nodes.push(Node::new(id, text.clone(), *shape));
             }
         }
-        // A transition to or from a composite goes to its first state.
-        let resolve = |id: &str| -> Option<usize> {
-            match composite(id) {
-                Some(c) => self.composites.get(c)?.2.iter().find_map(|s| at.get(s.as_str()).copied()),
-                None => at.get(id).copied(),
-            }
+        // A transition into a composite goes to its first state, one out of it leaves its last
+        // (not its start or end dot, where there are others).
+        let resolve = |id: &str, out: bool| -> Option<usize> {
+            let Some(c) = composite(id) else { return at.get(id).copied() };
+            let inside: Vec<usize> = self.composites.get(c)?.2.iter().filter_map(|s| at.get(s.as_str()).copied()).collect();
+            let real = |i: &&usize| nodes.get(**i).is_some_and(|n: &Node| !matches!(n.shape, NodeShape::Start | NodeShape::End));
+            if out { inside.iter().rev().find(real).or(inside.last()).copied() } else { inside.first().copied() }
         };
         let edges = self
             .edges
             .iter()
             .filter_map(|(a, b, text)| {
                 Some(Edge {
-                    from: resolve(a)?,
-                    to: resolve(b)?,
+                    from: resolve(a, true)?,
+                    to: resolve(b, false)?,
                     label: text.clone(),
                     stroke: Stroke::Solid,
                     head: Head::Arrow,

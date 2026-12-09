@@ -351,7 +351,7 @@ fn state_class_and_mindmap_diagrams_are_laid_out_inside_their_frame() {
     assert!(texts_of(&class).iter().any(|t| t == "+deposit()"));
     let mind = items("mindmap\nroot((Centre))\n  Left one\n  Right one");
     assert!(texts_of(&mind).contains(&"Centre".to_string()));
-    assert!(items("mindmap").items.len() > 0, "an empty mindmap says so");
+    assert!(!items("mindmap").items.is_empty(), "an empty mindmap says so");
 }
 
 #[test]
@@ -379,4 +379,15 @@ fn hostile_state_class_and_mindmap_sources_never_panic() {
         let _ = parse(junk);
         well_placed(&items(junk));
     }
+}
+
+#[test]
+fn a_transition_out_of_a_composite_leaves_its_last_state_and_labels_stay_inside() {
+    let f = state_of("stateDiagram\nstate P {\n[*] --> Live\nLive --> Archived\n}\n[*] --> P\nP --> [*]");
+    let id = |e: &Edge| (f.nodes[e.from].id.clone(), f.nodes[e.to].id.clone());
+    assert!(f.edges.iter().map(id).any(|(a, b)| a == "Archived" && b == "[*]end"), "{:?}", f.edges.iter().map(id).collect::<Vec<_>>());
+    // A long label on a link at the drawing's edge is inside its frame.
+    well_placed(&items(
+        "stateDiagram\n[*] --> A\nA --> B\nB --> D\nB --> C : a rather long label on the right\nC --> D\nD --> A : another long label going back up",
+    ));
 }

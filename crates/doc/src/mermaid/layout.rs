@@ -525,8 +525,19 @@ fn flow(f: &Flow) -> DiagramDrawing {
         let Some(node) = v.node.and_then(|i| f.nodes.get(i)) else { continue };
         draw_flow_node(&mut items, frame.rect(v), node);
     }
-    // A box around nodes at the edge reaches past the margin: everything moves in.
-    let (dx, dy) = (MARGIN - min_x, MARGIN - min_y);
+    // A box around nodes at the edge, or a link's label, reaches past the margin: everything
+    // moves in, and the drawing is as large as what it holds.
+    for it in &items {
+        if let GraphicItem::Shape { rect, .. } | GraphicItem::Text { rect, .. } = it
+            && rect.iter().all(|v| v.is_finite())
+        {
+            min_x = min_x.min(rect[0]);
+            min_y = min_y.min(rect[1]);
+            w = w.max(rect[0] + rect[2] + MARGIN);
+            h = h.max(rect[1] + rect[3] + MARGIN);
+        }
+    }
+    let (dx, dy) = ((MARGIN - min_x).max(0.0), (MARGIN - min_y).max(0.0));
     if dx > 0.0 || dy > 0.0 {
         for it in &mut items {
             shift_item(it, dx, dy);
