@@ -320,7 +320,9 @@ fn place(state: &State, body: &Blocks, focus: &Pos, anchor: Option<&Pos>) -> (Op
 /// Where this person is now, as `collab.pull` would say it (`{caret, anchor}`), without taking
 /// anything that leaves with the pull: for the front end to tell the host as soon as the caret
 /// moves (the web app's `wordcraft:caret`), rather than when the host next pulls. `None` before
-/// the first `collab.pull` of this document, which gives this person's blocks their ids.
+/// the first `collab.pull` of this document, which gives this person's blocks their ids, and
+/// while the caret or the selection's other end is in a paragraph not yet sent to the others (a
+/// new one): the next pull says that place, with the paragraph.
 ///
 /// A paragraph this person changed since the last pull is a new block not yet given its id. It
 /// is given it now, as `collab.apply` and [`others::placed`] do, and what changed goes on the
@@ -335,13 +337,25 @@ pub fn own_caret(s: &Session) -> Option<Value> {
         if state.site.is_empty() {
             return None;
         }
-        let unplaced = |p: &Pos| p.story == StoryRef::Body && p.path.0.first().and_then(|i| body.get(*i as usize)).is_some_and(|b| state.id_of(b).is_none());
+        let unplaced =
+            |p: &Pos| p.story == StoryRef::Body && p.path.0.first().and_then(|i| body.get(*i as usize)).is_some_and(|b| state.id_of(b).is_none());
         if unplaced(focus) || anchor.is_some_and(unplaced) {
             state.names.see(&s.doc);
             let mine = state.diff(body);
             state.pending.extend(mine);
         }
         let (caret, anchor) = place(state, body, focus, anchor);
+        // A paragraph the others have not been sent yet (a new one, whose `insert` waits for the
+        // next pull): a place in it would not be found on their side until then, so nothing is
+        // said, and the pull says it with the paragraph.
+        let unsent = |at: &Option<Value>| {
+            at.as_ref()
+                .and_then(|a| a.get("id"))
+                .is_some_and(|id| state.pending.iter().any(|o| o.get("op") == Some(&json!("insert")) && o.get("id") == Some(id)))
+        };
+        if unsent(&caret) || unsent(&anchor) {
+            return None;
+        }
         Some(json!({"caret": caret, "anchor": anchor}))
     })
 }
