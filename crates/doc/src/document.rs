@@ -699,15 +699,27 @@ impl Document {
         out
     }
 
-    /// A drawing id no shape uses yet (for gluing a connector to a shape that has none).
+    /// A drawing id no shape uses yet (for gluing a connector to a shape that has none). While a
+    /// document is shared, one in the range [`crate::set_id_range`] gives, as for parts and lists.
     pub fn next_shape_id(&self) -> u32 {
-        let mut max = 0u32;
+        let used = self.shape_ids();
+        let largest = used.iter().copied().max().unwrap_or(0);
+        crate::parts::free_id(Some(largest), used.into_iter(), 1).unwrap_or(largest.saturating_add(1).max(1))
+    }
+
+    /// The largest drawing id a shape uses; 0 when none has one.
+    pub fn largest_shape_id(&self) -> u32 {
+        self.shape_ids().into_iter().max().unwrap_or(0)
+    }
+
+    fn shape_ids(&self) -> Vec<u32> {
+        let mut ids = Vec::new();
         let mut see = |o: &InlineObject| match o {
-            InlineObject::Shape { extra, .. } => max = max.max(extra.id),
+            InlineObject::Shape { extra, .. } => ids.push(extra.id),
             InlineObject::Group { children, .. } => {
                 for c in children {
                     if let InlineObject::Shape { extra, .. } = &c.obj {
-                        max = max.max(extra.id);
+                        ids.push(extra.id);
                     }
                 }
             }
@@ -718,7 +730,7 @@ impl Document {
                 edit::each_para(b, 0, &mut |p| p.objects.iter().for_each(&mut see));
             }
         }
-        max.saturating_add(1).max(1)
+        ids
     }
 
     /// Change every inline object in every story (paragraphs inside tables too), copying only

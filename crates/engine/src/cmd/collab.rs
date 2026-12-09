@@ -11,10 +11,12 @@
 //! Who wins when two people change one block, and in what order blocks sit, is decided outside
 //! the engine (a CRDT the host holds). Styles, lists, headers, notes, comments and settings go as
 //! whole entries (see `rest`); one changed by two people at once is one person's, not both.
-//! Lists, parts and comments go by names unique everywhere, never by this person's numbers
-//! for them (see `names`).
-//! Not covered: pictures and drawing ids, tracked changes two people make at once (the list of
-//! them is one entry), and blocks inside table cells (a table is one block).
+//! Lists, parts, comments and drawing ids go by names unique everywhere, never by this person's
+//! numbers for them, and pictures by names made from their bytes (see `names`). A picture goes
+//! out as an entry of its own with the first value that names it (see `media`).
+//! Not covered: parts kept from the file as they were (an OLE object's or a chart's own parts),
+//! tracked changes two people make at once (the list of them is one entry), and blocks inside
+//! table cells (a table is one block).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -334,13 +336,17 @@ fn pull(s: &mut Session, v: &Value) -> CmdResult {
         let caret = hold(state, &body, &s_focus).map(|id| json!({"id": id, "off": s_focus.off}));
         // The selection's other end, the same way; the caret is its focus.
         let anchor = caret.as_ref().and(s_anchor.as_ref()).and_then(|a| hold(state, &body, a).map(|id| json!({"id": id, "off": a.off})));
-        let mut out = json!({"site": state.site, "ops": ops, "order": order, "caret": caret, "anchor": anchor, "doc": rest});
-        if v.get("all").and_then(Value::as_bool) == Some(true) {
+        let all = v.get("all").and_then(Value::as_bool) == Some(true);
+        let blocks: Option<Vec<Value>> = all.then(|| {
             let (site, synced) = (state.site.clone(), state.synced.clone());
-            let blocks: Vec<Value> = synced.iter().map(|(id, b)| json!({"id": id, "block": state.names.encode(&site, &**b)})).collect();
-            if let Some(o) = out.as_object_mut() {
-                o.insert("blocks".into(), Value::Array(blocks));
-            }
+            synced.iter().map(|(id, b)| json!({"id": id, "block": state.names.encode(&site, &**b)})).collect()
+        });
+        // The pictures what leaves names, that have not gone out yet (with `all`, every one the
+        // blocks name): last, once everything that leaves has been written.
+        rest.extend(media::entries(state.names.take_met(all)));
+        let mut out = json!({"site": state.site, "ops": ops, "order": order, "caret": caret, "anchor": anchor, "doc": rest});
+        if let (Some(blocks), Some(o)) = (blocks, out.as_object_mut()) {
+            o.insert("blocks".into(), Value::Array(blocks));
         }
         Ok(out)
     })
@@ -348,6 +354,35 @@ fn pull(s: &mut Session, v: &Value) -> CmdResult {
 
 fn apply(s: &mut Session, v: &Value) -> CmdResult {
     let list = v.get("ops").and_then(Value::as_array).ok_or_else(|| CmdError::Params("collab.apply: ops".into()))?;
+    // Their pictures first, so that each block of theirs is read with this person's key for the
+    // pictures it names.
+    let pictures = media::parse(v)?;
+    let whole = &s.doc;
+    with_state(s, |state| state.names.see(whole));
+    let new: Vec<(String, Arc<Vec<u8>>)> = with_state(s, |state| {
+        pictures
+            .into_iter()
+            .filter(|(name, _)| {
+                let here = state.names.picture_key(name).is_some();
+                if here {
+                    state.names.sent(name);
+                }
+                !here
+            })
+            .collect()
+    });
+    if !new.is_empty() {
+        for (name, bytes) in &new {
+            s.doc.media.insert(name.clone(), bytes.clone());
+        }
+        // Every step holds them too: an Undo never takes away a picture someone else's block shows.
+        s.collab_each_step(|doc, _| {
+            for (name, bytes) in &new {
+                doc.media.entry(name.clone()).or_insert_with(|| bytes.clone());
+            }
+        });
+        with_state(s, |state| new.iter().for_each(|(name, bytes)| state.names.received(name, bytes)));
+    }
     let mut remote = Vec::with_capacity(list.len());
     for op in list {
         let kind = op.get("op").and_then(Value::as_str).unwrap_or("");
@@ -614,6 +649,7 @@ fn merged(base: &Paragraph, a: &Paragraph, b: &Paragraph) -> Result<Option<Parag
 /// A block as it leaves, by the names lists, notes and comments go by between people.
 fn wire(s: &Session, b: Block) -> Value {
     with_state(s, |state| {
+        state.names.see(&s.doc);
         let site = state.site.clone();
         state.names.encode(&site, &b)
     })
@@ -733,11 +769,11 @@ fn apply_cmd(s: &mut Session, v: &Value) -> CmdResult {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("collab.pull", "Shared Editing: My Changes", "Host", pull)
-            .params(r#"{"site"?: string (begins every id this person gives a paragraph, a list, a note or a comment; needed on the first call, and never to be used again by another session, this person's own later ones included), "all"?: bool} → {site, doc: [{key, value | null, at?}], ops: [{op: "set"|"insert"|"delete", id, after?, block?}], order: [id], caret: {id, off} | null (where this person's caret is: the selection's focus), anchor: {id, off} | null (the selection's other end; null when nothing is selected), blocks?: [{id, block}], document?}"#)
+            .params(r#"{"site"?: string (begins every id this person gives a paragraph, a list, a note or a comment; needed on the first call, and never to be used again by another session, this person's own later ones included), "all"?: bool} → {site, doc: [{key, value | null, at?}] (a picture: key `media:<sha256 hex>.<ext>`, value its bytes in base64, sent once, with the first value naming it, and with every `all`), ops: [{op: "set"|"insert"|"delete", id, after?, block?}], order: [id], caret: {id, off} | null (where this person's caret is: the selection's focus), anchor: {id, off} | null (the selection's other end; null when nothing is selected), blocks?: [{id, block}], document?}"#)
             .pure(),
         // Not `pure` in truth: it changes the document, but takes no undo step of its own.
         CommandSpec::new("collab.apply", "Shared Editing: Their Changes", "Host", apply_cmd)
-            .params(r#"{"ops": [{op: "set"|"insert"|"delete", id, after?: id, before?: id, block?}], "order"?: [id] (every block in everyone's order; places an insert where its neighbours are missing), "doc"?: [{key, value | null, at?}] (styles, lists, parts and settings as collab.pull gives them), "docAll"?: bool (joining: what is here and not in `doc` goes), "slot"?: number} → {applied}"#)
+            .params(r#"{"ops": [{op: "set"|"insert"|"delete", id, after?: id, before?: id, block?}], "order"?: [id] (every block in everyone's order; places an insert where its neighbours are missing), "doc"?: [{key, value | null, at?}] (styles, lists, parts, settings and pictures as collab.pull gives them; a picture whose bytes are not the ones its name was made from is refused), "docAll"?: bool (joining: what is here and not in `doc` goes), "slot"?: number} → {applied}"#)
             .pure(),
         CommandSpec::new("collab.undoImpact", "Shared Editing: What Undo Takes Back of Theirs", "Host", undo_impact)
             .params(r#"{"redo"?: bool} → {blocks: [id]} (blocks the next Undo, or Redo, would change that hold someone else's change)"#)
@@ -757,6 +793,7 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+mod media;
 mod names;
 pub mod others;
 mod rest;
