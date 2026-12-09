@@ -173,7 +173,7 @@ pub fn selected_smart_art(s: &Session) -> Option<Arc<SmartArtSpec>> {
 fn has_smart_art(s: &Session) -> Option<&'static str> {
     match selected(s) {
         Some((_, InlineObject::Graphic { graphic, .. })) if graphic.smart_art.is_some() => None,
-        Some((_, InlineObject::Graphic { graphic, .. })) if graphic.kind == GraphicKind::Diagram => {
+        Some((_, InlineObject::Graphic { graphic, .. })) if graphic.kind == GraphicKind::Diagram && graphic.mermaid.is_none() => {
             Some("this SmartArt was made in another program: WordCraft shows it but can't edit it")
         }
         _ => Some("select a SmartArt graphic first"),
@@ -184,7 +184,7 @@ fn has_smart_art(s: &Session) -> Option<&'static str> {
 pub fn smart_art_graphic(spec: SmartArtSpec, theme: &[Rgb], w: f32, h: f32) -> Graphic {
     let spec = spec.sanitized();
     let items = wordcraft_docx::smart_art_items(&spec, theme, w, h);
-    Graphic { kind: GraphicKind::Diagram, items, w, h, source: None, chart: None, smart_art: Some(Arc::new(spec)) }
+    Graphic { kind: GraphicKind::Diagram, items, w, h, source: None, chart: None, smart_art: Some(Arc::new(spec)), mermaid: None }
 }
 
 /// Lay the SmartArt graphic of `o` out again at its current size (after a resize), if it has a model.

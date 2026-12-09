@@ -1,0 +1,164 @@
+use serde_json::{Value, json};
+use wordcraft_doc::para::InlineObject;
+
+use crate::Session;
+
+fn run(s: &mut Session, id: &str, v: Value) -> Value {
+    s.run(id, &v).unwrap_or_else(|e| panic!("{id}: {e}"))
+}
+
+/// The body's diagrams: their source and the object's size.
+fn diagrams(s: &Session) -> Vec<(String, f32, f32)> {
+    s.doc
+        .body
+        .iter()
+        .filter_map(|b| b.as_para())
+        .flat_map(|p| p.objects.iter())
+        .filter_map(|o| match o {
+            InlineObject::Graphic { w, h, graphic, .. } => graphic.mermaid.as_ref().map(|m| (m.source.clone(), *w, *h)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The diagram at the start of the first paragraph, selected.
+fn select_diagram(s: &mut Session) {
+    let at = |off| wordcraft_doc::Pos { story: wordcraft_doc::StoryRef::Body, path: wordcraft_doc::Path(vec![0]), off };
+    s.sel = crate::Selection { anchor: at(0), focus: at(wordcraft_doc::para::OBJ.len_utf8()) };
+}
+
+#[test]
+fn a_diagram_goes_in_with_its_source_and_is_drawn_from_it() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    let out = run(&mut s, "insert.diagram", json!({"source": "flowchart LR\nA[Write] --> B[Read]"}));
+    assert_eq!(out["type"], "flowchart");
+    let d = diagrams(&s);
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].0, "flowchart LR\nA[Write] --> B[Read]");
+    assert!(d[0].1 > d[0].2, "left to right is wider than tall");
+    // Selected after inserting: its source reads back.
+    let src = run(&mut s, "diagram.source", json!({}));
+    assert_eq!(src["source"], "flowchart LR\nA[Write] --> B[Read]");
+    assert_eq!(src["error"], Value::Null);
+    // The sample, when no source is given.
+    let mut t = Session::new(wordcraft_doc::Document::new());
+    run(&mut t, "insert.diagram", json!({}));
+    assert_eq!(diagrams(&t)[0].0, super::SAMPLE);
+}
+
+#[test]
+fn source_that_cant_be_read_is_refused_with_its_line() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    let e = s.run("insert.diagram", &json!({"source": "flowchart TD\nA --> B\nB -->"})).unwrap_err().to_string();
+    assert!(e.contains("line 3"), "{e}");
+    assert!(diagrams(&s).is_empty());
+    run(&mut s, "insert.diagram", json!({"source": "graph TD\nA-->B"}));
+    let before = s.doc.clone();
+    let e = s.run("diagram.setSource", &json!({"source": "graph TD\nA-->B\nsubgraph x"})).unwrap_err().to_string();
+    assert!(e.contains("line 3"), "{e}");
+    assert_eq!(s.doc, before, "the diagram stays as it was");
+    assert!(s.run("diagram.setSource", &json!({})).is_err());
+    assert!(s.run("diagram.setSource", &json!({"source": 7})).is_err());
+}
+
+#[test]
+fn another_kind_of_diagram_is_kept_and_shown_as_unsupported() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    let out = run(&mut s, "insert.diagram", json!({"source": "pie\n\"A\": 1"}));
+    assert_eq!(out["type"], "unsupported");
+    assert_eq!(diagrams(&s)[0].0, "pie\n\"A\": 1");
+}
+
+#[test]
+fn changing_the_source_is_one_undo_step_and_redraws_it() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    run(&mut s, "insert.diagram", json!({"source": "graph TD\nA-->B"}));
+    let tall = diagrams(&s)[0].clone();
+    select_diagram(&mut s);
+    let out = run(&mut s, "diagram.setSource", json!({"source": "sequenceDiagram\nAlice->>Bob: Hi"}));
+    assert_eq!(out["type"], "sequence");
+    assert_eq!(diagrams(&s)[0].0, "sequenceDiagram\nAlice->>Bob: Hi");
+    assert_ne!(diagrams(&s)[0].1, tall.1);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(diagrams(&s)[0], tall);
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(diagrams(&s)[0].0, "sequenceDiagram\nAlice->>Bob: Hi");
+}
+
+#[test]
+fn without_a_diagram_selected_the_diagram_commands_are_off() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    run(&mut s, "text.insert", json!({"text": "words"}));
+    assert!(s.run("diagram.source", &json!({})).is_err());
+    assert!(s.run("diagram.setSource", &json!({"source": "graph TD\nA-->B"})).is_err());
+    run(&mut s, "insert.smartArt", json!({}));
+    assert!(s.run("diagram.source", &json!({})).is_err(), "SmartArt is not a diagram");
+}
+
+#[test]
+fn a_huge_diagram_is_fitted_to_the_page() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    let src = format!("flowchart LR\n{}", (0..60).map(|i| format!("n{i}[A long label for node {i}] --> n{}", i + 1)).collect::<Vec<_>>().join("\n"));
+    run(&mut s, "insert.diagram", json!({"source": src}));
+    let (_, w, h) = diagrams(&s)[0].clone();
+    assert!(w <= 468.5 && h <= 648.5 && w > 0.0 && h > 0.0, "{w} × {h}");
+}
+
+#[test]
+fn two_sessions_see_the_same_diagram_after_one_changes_its_source() {
+    let mut a = Session::new(wordcraft_doc::Document::new());
+    let mut b = Session::new(wordcraft_doc::Document::new());
+    run(&mut b, "collab.pull", json!({"site": "b"}));
+    run(&mut a, "insert.diagram", json!({"source": "graph TD\nA-->B"}));
+    let all = run(&mut a, "collab.pull", json!({"site": "a", "all": true}));
+    let mut ops = Vec::new();
+    let mut after = Value::Null;
+    for entry in all["blocks"].as_array().unwrap() {
+        ops.push(json!({"op": "insert", "id": entry["id"], "after": after, "block": entry["block"]}));
+        after = entry["id"].clone();
+    }
+    for id in run(&mut b, "collab.pull", json!({}))["order"].as_array().unwrap() {
+        ops.push(json!({"op": "delete", "id": id}));
+    }
+    run(&mut b, "collab.apply", json!({"ops": ops, "doc": all["doc"], "docAll": true}));
+    assert_eq!(diagrams(&b), diagrams(&a));
+    select_diagram(&mut a);
+    run(&mut a, "diagram.setSource", json!({"source": "graph LR\nA-->B-->C"}));
+    let out = run(&mut a, "collab.pull", json!({}));
+    assert_eq!(out["ops"].as_array().unwrap().len(), 1, "the block that holds it goes, as one");
+    run(&mut b, "collab.apply", json!({"ops": out["ops"], "order": out["order"], "doc": out["doc"]}));
+    assert_eq!(diagrams(&b), diagrams(&a));
+    assert_eq!(b.doc.body, a.doc.body, "drawn the same");
+}
+
+#[test]
+fn hostile_params_never_panic() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    for v in [
+        json!({"source": "x".repeat(70_000)}),
+        json!({"source": null, "width": -1e30}),
+        json!({"width": f64::MAX}),
+        json!({"source": ["a"]}),
+        json!({"source": "flowchart TD\n".to_string() + &"A-->".repeat(5000)}),
+    ] {
+        let _ = s.run("insert.diagram", &v);
+    }
+}
+
+#[test]
+fn an_agent_can_list_read_and_change_diagrams_by_index() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    run(&mut s, "insert.diagram", json!({"source": "graph TD\nA-->B"}));
+    run(&mut s, "caret.docEnd", json!({}));
+    run(&mut s, "text.newParagraph", json!({}));
+    run(&mut s, "insert.diagram", json!({"source": "sequenceDiagram\nA->>B: x"}));
+    run(&mut s, "caret.docEnd", json!({}));
+    let all = run(&mut s, "diagram.list", json!({}));
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    assert_eq!(all[1]["type"], "sequence");
+    assert_eq!(run(&mut s, "diagram.source", json!({"index": 0}))["source"], "graph TD\nA-->B");
+    run(&mut s, "diagram.setSource", json!({"index": 1, "source": "graph LR\nX-->Y"}));
+    assert_eq!(diagrams(&s)[1].0, "graph LR\nX-->Y");
+    assert!(s.run("diagram.source", &json!({"index": 5})).is_err());
+    assert!(s.run("diagram.source", &json!({"index": -1})).is_err());
+}

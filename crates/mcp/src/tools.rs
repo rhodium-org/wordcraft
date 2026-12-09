@@ -94,6 +94,30 @@ pub fn tool_definitions() -> Value {
             false
         ),
         tool(
+            "insert_diagram",
+            "Insert diagram",
+            "Insert a diagram drawn from Mermaid source at the caret: `flowchart`/`graph` (TD, LR…; node shapes, labelled links, subgraphs) or `sequenceDiagram` (participants, messages, notes, loop/alt/opt boxes). WordCraft lays it out and draws it itself; it stays editable as source (diagram_source, set_diagram_source). Source that can't be read is refused with its line number; another kind of Mermaid diagram is kept and shown as unsupported.",
+            with_doc(obj(
+                json!({"source": s("Mermaid source"), "width": n("Width, points (default: as drawn, at most the text width)")}),
+                &["source"]
+            )),
+            false
+        ),
+        tool(
+            "diagram_source",
+            "Read diagrams",
+            "The Mermaid source of the document's diagrams: every one, in reading order (index, source, type, error), or with `index` just that one.",
+            with_doc(obj(json!({"index": n("The body's n-th diagram, 0 first")}), &[])),
+            true
+        ),
+        tool(
+            "set_diagram_source",
+            "Change diagram",
+            "Replace the Mermaid source of the body's n-th diagram (0 first; default the selected one). One undo step; refused with its line number when the source can't be read, the diagram staying as it was.",
+            with_doc(obj(json!({"source": s("Mermaid source"), "index": n("The body's n-th diagram, 0 first")}), &["source"])),
+            false
+        ),
+        tool(
             "batch",
             "Run several commands",
             "Run commands in order; stops at the first error unless keepGoing. `doc` sends every command to that open document.",
@@ -263,6 +287,30 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
                 wrap(exec(b, "insert.spreadsheet", params, doc))
             }
             None => ToolResult::error("missing `values`: an array of rows, each an array of cells"),
+        },
+        "insert_diagram" => match a.get("source") {
+            Some(source) => {
+                let mut params = json!({"source": source});
+                if let Some(w) = a.get("width").filter(|w| !w.is_null()) {
+                    params["width"] = w.clone();
+                }
+                wrap(exec(b, "insert.diagram", params, doc))
+            }
+            None => ToolResult::error("missing `source`: Mermaid source"),
+        },
+        "diagram_source" => match a.get("index").filter(|i| !i.is_null()) {
+            Some(i) => wrap(exec(b, "diagram.source", json!({"index": i}), doc)),
+            None => wrap(exec(b, "diagram.list", json!({}), doc)),
+        },
+        "set_diagram_source" => match a.get("source") {
+            Some(source) => {
+                let mut params = json!({"source": source});
+                if let Some(i) = a.get("index").filter(|i| !i.is_null()) {
+                    params["index"] = i.clone();
+                }
+                wrap(exec(b, "diagram.setSource", params, doc))
+            }
+            None => ToolResult::error("missing `source`: Mermaid source"),
         },
         "batch" => {
             let keep = a.get("keepGoing").and_then(Value::as_bool).unwrap_or(false);

@@ -1,6 +1,6 @@
-//! Charts, SmartArt diagrams and native ink: drawings kept as neutral items ready to draw. Charts and SmartArt
-//! WordCraft can edit also keep their model ([`crate::chart::ChartSpec`],
-//! [`crate::smart_art::SmartArtSpec`]); the rest are shown, not edited.
+//! Charts, SmartArt diagrams, Mermaid diagrams and native ink: drawings kept as neutral items ready to draw. Charts,
+//! SmartArt and Mermaid diagrams WordCraft can edit also keep their model ([`crate::chart::ChartSpec`],
+//! [`crate::smart_art::SmartArtSpec`], [`crate::mermaid::MermaidSpec`]); the rest are shown, not edited.
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +35,10 @@ pub struct Graphic {
     /// writes the chart part from it, and the items are drawn from it. See [`crate::chart`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chart: Option<std::sync::Arc<crate::chart::ChartSpec>>,
+    /// A diagram written as Mermaid source (Insert › Diagram): the items are drawn from it, and
+    /// it is what is edited. See [`crate::mermaid`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mermaid: Option<std::sync::Arc<crate::mermaid::MermaidSpec>>,
 }
 
 /// What an object read from a file needs to be written back as it was: its own markup in the
