@@ -14,6 +14,8 @@
 //! | `save` | app → host | the crate's fields, `place?` (a Save As into one of the host's places) and `auto?` (AutoSave sent it) |
 //! | `document` | app → host | `id`, `name?`, `title`, `open`, `dirty`, `documents` (every open one's id): the document shown, sent when it, its file's name or the open documents change |
 //! | `save-failed` | host → app | `id`, `message?`: the save was not stored; the document stays unsaved |
+//! | `author` | app → host | `name`: the user's name, whenever it changes |
+//! | `caret` | app → host | `caret: {id, off} \| null`, `anchor: {id, off} \| null`: where this person is, as `collab.pull` says it (mesh-spike), whenever it changes, once the host has pulled |
 //!
 //! The crate's `saved {id}` confirms a save. A host that never sends `confirm-saves` sees saves
 //! without an `id`, as before.
@@ -131,6 +133,13 @@ impl Ext {
         self.post("author", &[("name", JsValue::from(name))], None)
     }
 
+    /// `caret`: where this person is, `{caret, anchor}` as `collab.pull` says it
+    /// ([`wordcraft_engine::cmd::collab::own_caret`]).
+    pub fn post_caret(&self, at: &serde_json::Value) -> Result<(), String> {
+        let field = |key: &str| at.get(key).map_or(Ok(JsValue::NULL), from_json);
+        self.post("caret", &[("caret", field("caret")?), ("anchor", field("anchor")?)], None)
+    }
+
     /// `open-request`: ask the host for a document from `place` (`key`: one it said lived there).
     pub fn post_open_request(&self, place: &str, key: Option<&str>) -> Result<(), String> {
         let mut fields = vec![("place", JsValue::from(place))];
@@ -174,6 +183,11 @@ fn kind_of(app: &str, data: &JsValue) -> Option<&'static str> {
 /// no JSON form (a cycle, a function).
 fn json(data: &JsValue) -> serde_json::Value {
     js_sys::JSON::stringify(data).ok().and_then(|s| s.as_string()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(serde_json::Value::Null)
+}
+
+/// A value as the browser's own `JSON.parse` reads it.
+fn from_json(v: &serde_json::Value) -> Result<JsValue, String> {
+    js_sys::JSON::parse(&v.to_string()).map_err(|_| "couldn't build the message".to_string())
 }
 
 fn object(head: &[(&str, JsValue)], fields: &[(&str, JsValue)]) -> Result<js_sys::Object, String> {

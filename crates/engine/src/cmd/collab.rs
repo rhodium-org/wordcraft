@@ -308,6 +308,44 @@ fn find(state: &State, body: &Blocks, p: &mut Pos, held: Option<String>) -> bool
     moved
 }
 
+/// Where this person is, by block id, so it means the same in everyone's document: the caret
+/// (the selection's focus) and the selection's other end, the same way; `None` for a place
+/// outside the body's top-level blocks, and no anchor without a caret.
+fn place(state: &State, body: &Blocks, focus: &Pos, anchor: Option<&Pos>) -> (Option<Value>, Option<Value>) {
+    let caret = hold(state, body, focus).map(|id| json!({"id": id, "off": focus.off}));
+    let anchor = caret.as_ref().and(anchor).and_then(|a| hold(state, body, a).map(|id| json!({"id": id, "off": a.off})));
+    (caret, anchor)
+}
+
+/// Where this person is now, as `collab.pull` would say it (`{caret, anchor}`), without taking
+/// anything that leaves with the pull: for the front end to tell the host as soon as the caret
+/// moves (the web app's `wordcraft:caret`), rather than when the host next pulls. `None` before
+/// the first `collab.pull` of this document, which gives this person's blocks their ids.
+///
+/// A paragraph this person changed since the last pull is a new block not yet given its id. It
+/// is given it now, as `collab.apply` and [`others::placed`] do, and what changed goes on the
+/// next pull: otherwise the caret in the paragraph being typed in would have no place at each
+/// key. The next pull then says the same place, so a host that says each place once says it
+/// once.
+pub fn own_caret(s: &Session) -> Option<Value> {
+    let body = &s.doc.body;
+    let focus = &s.sel.focus;
+    let anchor = if s.sel.is_collapsed() { None } else { Some(&s.sel.anchor) };
+    with_state(s, |state| {
+        if state.site.is_empty() {
+            return None;
+        }
+        let unplaced = |p: &Pos| p.story == StoryRef::Body && p.path.0.first().and_then(|i| body.get(*i as usize)).is_some_and(|b| state.id_of(b).is_none());
+        if unplaced(focus) || anchor.is_some_and(unplaced) {
+            state.names.see(&s.doc);
+            let mine = state.diff(body);
+            state.pending.extend(mine);
+        }
+        let (caret, anchor) = place(state, body, focus, anchor);
+        Some(json!({"caret": caret, "anchor": anchor}))
+    })
+}
+
 fn with_state<T>(s: &Session, f: impl FnOnce(&mut State) -> T) -> T {
     STATES.with(|all| f(all.borrow_mut().entry(s.document_id()).or_default()))
 }
@@ -332,10 +370,7 @@ fn pull(s: &mut Session, v: &Value) -> CmdResult {
         let mut ops = std::mem::take(&mut state.pending);
         ops.extend(state.diff(&body));
         let order: Vec<&str> = state.synced.iter().map(|(id, _)| id.as_str()).collect();
-        // Where this person is, by block id, so it means the same in everyone's document.
-        let caret = hold(state, &body, &s_focus).map(|id| json!({"id": id, "off": s_focus.off}));
-        // The selection's other end, the same way; the caret is its focus.
-        let anchor = caret.as_ref().and(s_anchor.as_ref()).and_then(|a| hold(state, &body, a).map(|id| json!({"id": id, "off": a.off})));
+        let (caret, anchor) = place(state, &body, &s_focus, s_anchor.as_ref());
         let all = v.get("all").and_then(Value::as_bool) == Some(true);
         let blocks: Option<Vec<Value>> = all.then(|| {
             let (site, synced) = (state.site.clone(), state.synced.clone());
