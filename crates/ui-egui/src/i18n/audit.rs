@@ -159,6 +159,10 @@ impl<'a> Exempt<'a> {
         for i in wordcraft_engine::cmd::accessibility::check(&app.session.doc) {
             names.extend(["issue", "fix"].iter().filter_map(|k| i[*k].as_str()).map(str::to_string));
         }
+        // The selected diagram's Mermaid source (the Diagram Source pane): document content.
+        if let Some(m) = wordcraft_engine::cmd::diagram::selected_diagram(&app.session) {
+            names.insert(m.source.trim().to_string());
+        }
         // The selected chart's data (Edit Data's grid): document content.
         if let Some(c) = wordcraft_engine::cmd::chart::selected_chart(&app.session) {
             names.extend(c.categories.iter().cloned());
