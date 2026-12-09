@@ -38,7 +38,7 @@ const SOURCE: &str = source_doc!();
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("insert.diagram", "Diagram", "Insert › Illustrations", insert)
-            .params(concat!(r#"{"source"?: "#, source_doc!(), r#" (default: a sample flowchart), "width"?: pt} → {width, height, type} (refused with the line that can't be read)"#)),
+            .params(concat!(r#"{"source"?: "#, source_doc!(), r#" (default: a sample flowchart), "width"?: pt, "pane"?: bool (open the source pane)} → {width, height, type} (refused with the line that can't be read)"#)),
         CommandSpec::new("diagram.list", "Diagrams", "Diagram › Source", list)
             .params(r#"{} → [{index, source, type, error: {line, message} | null}] (the body's diagrams, in reading order)"#)
             .pure(),
@@ -245,6 +245,9 @@ fn insert(s: &mut Session, v: &Value) -> CmdResult {
     let obj = InlineObject::Graphic { w, h, alt: String::new(), float: Float::default(), graphic: Arc::new(graphic) };
     let end = s.doc.insert_object(&at, obj, &props)?;
     s.sel = Selection { anchor: at, focus: end };
+    if p::bool(v, "pane") == Some(true) {
+        s.view.diagram_pane = true;
+    }
     Ok(out)
 }
 

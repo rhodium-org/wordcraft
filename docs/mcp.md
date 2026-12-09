@@ -1,6 +1,6 @@
 # MCP server
 
-> **Last updated:** 2026-10-31 · Delivery review fixes for #2596: unknown outcomes are not replayed, including image exports to a path; invalid UTF-8 returns a parse error without stopping later requests.
+> **Last updated:** 2026-12-09 · Diagram tools: `insert_diagram`, `diagram_source` and `set_diagram_source` (Mermaid source).
 
 WordCraft speaks the [Model Context Protocol](https://modelcontextprotocol.io) over stdio, so
 Claude and other agents can write and edit documents.
@@ -169,6 +169,8 @@ test source in File › Options › Language and on the bar's Install.
 | `list_commands` | every command (filter with `query`) — over 270 of them |
 | `execute` | run one command: `{command: "insert.table", params: {rows: 3, cols: 4}}` (an empty table; for a filled one use `insert_table`) |
 | `insert_table` | insert a filled table in one call: `{values: [["Month", "Cases"], ["January", 12]], header: true, style?}` (same as `insert.spreadsheet`) |
+| `insert_diagram` | insert a diagram drawn from Mermaid source: `{source: "flowchart LR\nA --> B", width?}`. Flowcharts and sequence diagrams are laid out and drawn by WordCraft; another kind of diagram is kept and shown as unsupported; a line that can't be read is refused with its number |
+| `diagram_source` / `set_diagram_source` | read every diagram's source (`index`, `source`, `type`, `error`), or one with `index`; replace the n-th diagram's source (`{index, source}`), one undo step |
 | `batch` | run several commands in order |
 | `new_document` | blank, sample, letter, resume, report; opens beside the open documents |
 | `open_document` / `save_document` | docx, doc (open only), odt, rtf, html, md, tex, txt, json; save also pdf, png |
@@ -191,7 +193,7 @@ document beside the ones already open and make it the active one; their reply ca
 active again (`alreadyOpen`). `list_documents` lists the open documents with their ids.
 
 Tools work on the active document. `execute`, `batch`, `type_text`, `select_text`, `get_text`,
-`insert_table`, `inspect_document`, `render_page` and `save_document` also take `doc`, the id of another open
+`insert_table`, `insert_diagram`, `diagram_source`, `set_diagram_source`, `inspect_document`, `render_page` and `save_document` also take `doc`, the id of another open
 document: the tool works on that document and the active one stays active.
 
 ```json

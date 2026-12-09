@@ -52,6 +52,8 @@ pub(crate) use state::{lenient_order, lenient_places};
 pub enum Pane {
     /// SmartArt Design › Text Pane, while a SmartArt graphic WordCraft can edit is selected.
     SmartArtText,
+    /// The selected diagram's Mermaid source (Insert › Diagram; double-click a diagram).
+    DiagramSource,
     Navigation,
     Clipboard,
     Styles,
@@ -68,6 +70,7 @@ impl Pane {
     fn title(self) -> &'static str {
         match self {
             Self::SmartArtText => "Text Pane",
+            Self::DiagramSource => "Diagram Source",
             Self::Navigation => "Navigation",
             Self::Clipboard => "Clipboard",
             Self::Styles => "Styles",
@@ -84,6 +87,7 @@ impl Pane {
     fn default_state(self) -> PaneState {
         let (edge, width) = match self {
             Self::SmartArtText => (Edge::Start, 250.0),
+            Self::DiagramSource => (Edge::Start, 320.0),
             Self::Navigation => (Edge::Start, 260.0),
             Self::Clipboard => (Edge::Start, 250.0),
             Self::Styles => (Edge::End, 250.0),
@@ -102,6 +106,7 @@ impl Pane {
     pub fn key(self) -> &'static str {
         match self {
             Self::SmartArtText => "smartArtText",
+            Self::DiagramSource => "diagramSource",
             Self::Navigation => "navigation",
             Self::Clipboard => "clipboard",
             Self::Styles => "styles",
@@ -115,8 +120,9 @@ impl Pane {
         }
     }
 
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::SmartArtText,
+        Self::DiagramSource,
         Self::Navigation,
         Self::Clipboard,
         Self::Styles,
@@ -137,6 +143,7 @@ impl Pane {
     fn close_command(self) -> Option<&'static str> {
         match self {
             Self::SmartArtText => Some("smartArt.textPane"),
+            Self::DiagramSource => Some("diagram.sourcePane"),
             Self::Navigation => Some("view.navigationPane"),
             Self::Clipboard => Some("edit.clipboardPane"),
             Self::Styles => Some("view.stylesPane"),
@@ -159,6 +166,7 @@ impl PaneContent<Pane> for Content<'_> {
         let app = &mut *self.app;
         crate::rtl::root(ui, |ui| match pane {
             Pane::SmartArtText => crate::dialogs_smart_art::text_pane(app, ui),
+            Pane::DiagramSource => crate::dialogs_diagram::source_pane(app, ui),
             Pane::Navigation => nav(app, ui),
             Pane::Clipboard => clipboard(app, ui),
             Pane::Styles => styles(app, ui),

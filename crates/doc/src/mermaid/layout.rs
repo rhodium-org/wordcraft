@@ -253,235 +253,303 @@ fn clip_to_box(c: (f32, f32), w: f32, h: f32, toward: (f32, f32)) -> (f32, f32) 
     (c.0 + dx * t, c.1 + dy * t)
 }
 
-fn flow(f: &Flow) -> DiagramDrawing {
-    let horizontal = matches!(f.direction, Direction::Right | Direction::Left);
-    let n = f.nodes.len();
-    let pairs: Vec<(usize, usize)> = f.edges.iter().map(|e| (e.from, e.to)).collect();
-    let layer = layers(n, &pairs);
-    // Vertices: the nodes, then the points of long links.
-    let mut verts: Vec<Vertex> = f
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, node)| {
-            let (w, h) = node_size(&node.label, node.shape);
-            let (across, along) = if horizontal { (h, w) } else { (w, h) };
-            Vertex { node: Some(i), across, along, layer: layer.get(i).copied().unwrap_or(0), x: 0.0 }
-        })
-        .collect();
-    // Each link's chain of vertices, from its start to its end; a link drawn backwards (up the
-    // layers) gets its points too.
-    let mut chains: Vec<Vec<usize>> = Vec::with_capacity(f.edges.len());
-    for e in &f.edges {
-        let (la, lb) = (layer.get(e.from).copied().unwrap_or(0), layer.get(e.to).copied().unwrap_or(0));
-        let mut chain = vec![e.from];
-        let (lo, hi) = (la.min(lb), la.max(lb));
-        let mids: Vec<usize> = (lo + 1..hi).collect();
-        let ordered: Vec<usize> = if la <= lb { mids } else { mids.into_iter().rev().collect() };
-        for l in ordered {
-            // A label rides on the middle point of its link.
-            verts.push(Vertex { node: None, across: 8.0, along: 0.0, layer: l, x: 0.0 });
-            chain.push(verts.len() - 1);
+/// The layered graph of a flowchart: its vertices, each link's chain of them, the vertices of
+/// each layer in order, and each vertex's neighbours one layer up and down.
+struct Layered {
+    verts: Vec<Vertex>,
+    chains: Vec<Vec<usize>>,
+    rows: Vec<Vec<usize>>,
+    up: Vec<Vec<usize>>,
+    down: Vec<Vec<usize>>,
+}
+
+impl Layered {
+    fn new(f: &Flow, horizontal: bool) -> Layered {
+        let pairs: Vec<(usize, usize)> = f.edges.iter().map(|e| (e.from, e.to)).collect();
+        let layer = layers(f.nodes.len(), &pairs);
+        let at = |i: usize| layer.get(i).copied().unwrap_or(0);
+        // Vertices: the nodes, then the points of long links.
+        let mut verts: Vec<Vertex> = f
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| {
+                let (w, h) = node_size(&node.label, node.shape);
+                let (across, along) = if horizontal { (h, w) } else { (w, h) };
+                Vertex { node: Some(i), across, along, layer: at(i), x: 0.0 }
+            })
+            .collect();
+        // Each link's chain of vertices, from its start to its end; a link drawn backwards (up
+        // the layers) gets its points too.
+        let mut chains: Vec<Vec<usize>> = Vec::with_capacity(f.edges.len());
+        for e in &f.edges {
+            let (la, lb) = (at(e.from), at(e.to));
+            let mids: Vec<usize> = (la.min(lb) + 1..la.max(lb)).collect();
+            let ordered: Vec<usize> = if la <= lb { mids } else { mids.into_iter().rev().collect() };
+            let mut chain = vec![e.from];
+            for l in ordered {
+                verts.push(Vertex { node: None, across: 8.0, along: 0.0, layer: l, x: 0.0 });
+                chain.push(verts.len() - 1);
+            }
+            chain.push(e.to);
+            chains.push(chain);
         }
-        chain.push(e.to);
-        chains.push(chain);
-    }
-    let depth = verts.iter().map(|v| v.layer).max().unwrap_or(0) + 1;
-    // Each layer's vertices, in order.
-    let mut rows: Vec<Vec<usize>> = vec![Vec::new(); depth];
-    for (i, v) in verts.iter().enumerate() {
-        if let Some(r) = rows.get_mut(v.layer) {
-            r.push(i);
-        }
-    }
-    // Neighbours one layer up and down, by the chains.
-    let mut up: Vec<Vec<usize>> = vec![Vec::new(); verts.len()];
-    let mut down: Vec<Vec<usize>> = vec![Vec::new(); verts.len()];
-    for chain in &chains {
-        for pair in chain.windows(2) {
-            let (Some(&a), Some(&b)) = (pair.first(), pair.get(1)) else { continue };
-            let (la, lb) = (verts.get(a).map_or(0, |v| v.layer), verts.get(b).map_or(0, |v| v.layer));
-            let (top, bottom) = if la < lb { (a, b) } else { (b, a) };
-            if la != lb {
-                if let Some(d) = down.get_mut(top) {
-                    d.push(bottom);
-                }
-                if let Some(u) = up.get_mut(bottom) {
-                    u.push(top);
-                }
+        let depth = verts.iter().map(|v| v.layer).max().unwrap_or(0) + 1;
+        let mut rows: Vec<Vec<usize>> = vec![Vec::new(); depth];
+        for (i, v) in verts.iter().enumerate() {
+            if let Some(r) = rows.get_mut(v.layer) {
+                r.push(i);
             }
         }
+        let (up, down) = neighbours(&verts, &chains);
+        Layered { verts, chains, rows, up, down }
     }
-    // Order within layers: by the mean place of the neighbours, sweeping down then up.
-    let mut place: Vec<f32> = vec![0.0; verts.len()];
-    let set_places = |rows: &Vec<Vec<usize>>, place: &mut Vec<f32>| {
-        for r in rows {
+
+    fn depth(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The layers in sweep `k`'s order: down from the second, or up from the one before last.
+    fn sweep(&self, k: usize) -> (bool, Vec<usize>) {
+        let depth = self.depth();
+        let downward = k.is_multiple_of(2);
+        (downward, if downward { (1..depth).collect() } else { (0..depth.saturating_sub(1)).rev().collect() })
+    }
+
+    /// Order within layers: by the mean place of the neighbours, sweeping down then up.
+    fn order(&mut self) {
+        let mut place: Vec<f32> = vec![0.0; self.verts.len()];
+        for r in &self.rows {
             for (k, &v) in r.iter().enumerate() {
                 if let Some(p) = place.get_mut(v) {
                     *p = k as f32;
                 }
             }
         }
-    };
-    set_places(&rows, &mut place);
-    for sweep in 0..8 {
-        let downward = sweep % 2 == 0;
-        let order: Vec<usize> = if downward { (1..depth).collect() } else { (0..depth.saturating_sub(1)).rev().collect() };
-        for l in order {
-            let Some(row) = rows.get_mut(l) else { continue };
-            let nbrs = if downward { &up } else { &down };
-            let mut keyed: Vec<(f32, f32, usize)> = row
-                .iter()
-                .map(|&v| {
-                    let ns = nbrs.get(v).map(Vec::as_slice).unwrap_or(&[]);
-                    let own = place.get(v).copied().unwrap_or(0.0);
-                    let mean =
-                        if ns.is_empty() { own } else { ns.iter().map(|u| place.get(*u).copied().unwrap_or(0.0)).sum::<f32>() / ns.len() as f32 };
-                    (mean, own, v)
-                })
-                .collect();
-            keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-            *row = keyed.into_iter().map(|(_, _, v)| v).collect();
-            for (k, &v) in row.iter().enumerate() {
-                if let Some(p) = place.get_mut(v) {
-                    *p = k as f32;
+        for sweep in 0..8 {
+            let (downward, order) = self.sweep(sweep);
+            for l in order {
+                let nbrs = if downward { &self.up } else { &self.down };
+                let Some(row) = self.rows.get_mut(l) else { continue };
+                let mut keyed: Vec<(f32, f32, usize)> = row
+                    .iter()
+                    .map(|&v| {
+                        let own = place.get(v).copied().unwrap_or(0.0);
+                        (mean(nbrs.get(v), |u| place.get(u).copied()).unwrap_or(own), own, v)
+                    })
+                    .collect();
+                keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+                *row = keyed.into_iter().map(|(_, _, v)| v).collect();
+                for (k, &v) in row.iter().enumerate() {
+                    if let Some(p) = place.get_mut(v) {
+                        *p = k as f32;
+                    }
                 }
             }
         }
     }
-    // Across the layer: packed in order, then each moved towards its neighbours where it may.
-    for r in &rows {
-        let mut x = 0.0;
-        for &v in r {
-            if let Some(vx) = verts.get_mut(v) {
-                vx.x = x + vx.across / 2.0;
-                x += vx.across + GAP;
+
+    /// Across the layer: packed in order, then each moved towards its neighbours where it may.
+    fn spread(&mut self) {
+        for r in &self.rows {
+            let mut x = 0.0;
+            for &v in r {
+                if let Some(vx) = self.verts.get_mut(v) {
+                    vx.x = x + vx.across / 2.0;
+                    x += vx.across + GAP;
+                }
             }
         }
-    }
-    for pass in 0..4 {
-        let downward = pass % 2 == 0;
-        let order: Vec<usize> = if downward { (1..depth).collect() } else { (0..depth.saturating_sub(1)).rev().collect() };
-        for l in order {
-            let Some(row) = rows.get(l) else { continue };
-            let nbrs = if downward { &up } else { &down };
-            let want: Vec<f32> = row
-                .iter()
-                .map(|&v| {
-                    let ns = nbrs.get(v).map(Vec::as_slice).unwrap_or(&[]);
-                    let own = verts.get(v).map_or(0.0, |x| x.x);
-                    if ns.is_empty() { own } else { ns.iter().map(|u| verts.get(*u).map_or(0.0, |x| x.x)).sum::<f32>() / ns.len() as f32 }
-                })
-                .collect();
-            // Left to right: each at least a gap after the one before.
-            let mut min_x = f32::NEG_INFINITY;
-            for (k, &v) in row.iter().enumerate() {
-                if let Some(vx) = verts.get_mut(v) {
-                    let w = want.get(k).copied().unwrap_or(vx.x);
-                    vx.x = w.max(min_x + vx.across / 2.0);
-                    min_x = vx.x + vx.across / 2.0 + GAP;
+        for pass in 0..4 {
+            let (downward, order) = self.sweep(pass);
+            for l in order {
+                let nbrs = if downward { &self.up } else { &self.down };
+                let Some(row) = self.rows.get(l) else { continue };
+                let verts = &self.verts;
+                let want: Vec<f32> = row
+                    .iter()
+                    .map(|&v| mean(nbrs.get(v), |u| verts.get(u).map(|x| x.x)).unwrap_or_else(|| verts.get(v).map_or(0.0, |x| x.x)))
+                    .collect();
+                // Left to right: each at least a gap after the one before.
+                let mut min_x = f32::NEG_INFINITY;
+                for (k, &v) in row.iter().enumerate() {
+                    if let Some(vx) = self.verts.get_mut(v) {
+                        vx.x = want.get(k).copied().unwrap_or(vx.x).max(min_x + vx.across / 2.0);
+                        min_x = vx.x + vx.across / 2.0 + GAP;
+                    }
                 }
             }
         }
     }
-    // Along the flow: each layer as deep as its deepest node.
-    let mut layer_top = Vec::with_capacity(depth);
-    let mut y = 0.0;
-    for r in &rows {
-        let along = r.iter().filter_map(|v| verts.get(*v)).map(|v| v.along).fold(0.0, f32::max);
-        layer_top.push((y, along));
-        y += along + LAYER_GAP;
+}
+
+/// The mean of `f` over the vertices `of`; `None` when there are none.
+fn mean(of: Option<&Vec<usize>>, f: impl Fn(usize) -> Option<f32>) -> Option<f32> {
+    let of = of.filter(|v| !v.is_empty())?;
+    Some(of.iter().map(|u| f(*u).unwrap_or(0.0)).sum::<f32>() / of.len() as f32)
+}
+
+/// Each vertex's neighbours one layer up and down, by the links' chains.
+fn neighbours(verts: &[Vertex], chains: &[Vec<usize>]) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    let mut up: Vec<Vec<usize>> = vec![Vec::new(); verts.len()];
+    let mut down: Vec<Vec<usize>> = vec![Vec::new(); verts.len()];
+    for pair in chains.iter().flat_map(|c| c.windows(2)) {
+        let (Some(&a), Some(&b)) = (pair.first(), pair.get(1)) else { continue };
+        let (la, lb) = (verts.get(a).map_or(0, |v| v.layer), verts.get(b).map_or(0, |v| v.layer));
+        if la == lb {
+            continue;
+        }
+        let (top, bottom) = if la < lb { (a, b) } else { (b, a) };
+        if let Some(d) = down.get_mut(top) {
+            d.push(bottom);
+        }
+        if let Some(u) = up.get_mut(bottom) {
+            u.push(top);
+        }
     }
-    let centre_along = |v: &Vertex| layer_top.get(v.layer).map_or(0.0, |(t, a)| t + a / 2.0);
-    // Make the across positions start at 0.
-    let min_x = verts.iter().map(|v| v.x - v.across / 2.0).fold(f32::INFINITY, f32::min);
-    let min_x = if min_x.is_finite() { min_x } else { 0.0 };
-    let total_across = verts.iter().map(|v| v.x + v.across / 2.0 - min_x).fold(0.0, f32::max);
-    let total_along = (y - LAYER_GAP).max(0.0);
-    // Page coordinates: centre of each vertex, and its width and height.
-    let point = |v: &Vertex| -> (f32, f32) {
-        let a = v.x - min_x;
-        let b = centre_along(v);
-        let (a, b) = match f.direction {
+    (up, down)
+}
+
+/// Where the laid-out vertices go on the page.
+struct Frame {
+    direction: Direction,
+    /// Each layer's start and depth along the flow.
+    layer_top: Vec<(f32, f32)>,
+    min_x: f32,
+    total_across: f32,
+    total_along: f32,
+}
+
+impl Frame {
+    fn new(g: &Layered, direction: Direction, gap: f32) -> Frame {
+        let mut layer_top = Vec::with_capacity(g.depth());
+        let mut y = 0.0;
+        for r in &g.rows {
+            let along = r.iter().filter_map(|v| g.verts.get(*v)).map(|v| v.along).fold(0.0, f32::max);
+            layer_top.push((y, along));
+            y += along + gap;
+        }
+        let min_x = g.verts.iter().map(|v| v.x - v.across / 2.0).fold(f32::INFINITY, f32::min);
+        let min_x = if min_x.is_finite() { min_x } else { 0.0 };
+        let total_across = g.verts.iter().map(|v| v.x + v.across / 2.0 - min_x).fold(0.0, f32::max);
+        Frame { direction, layer_top, min_x, total_across, total_along: (y - gap).max(0.0) }
+    }
+
+    fn horizontal(&self) -> bool {
+        matches!(self.direction, Direction::Right | Direction::Left)
+    }
+
+    /// A vertex's centre on the page.
+    fn point(&self, v: &Vertex) -> (f32, f32) {
+        let a = v.x - self.min_x;
+        let b = self.layer_top.get(v.layer).map_or(0.0, |(t, d)| t + d / 2.0);
+        let (a, b) = match self.direction {
             Direction::Down => (a, b),
-            Direction::Up => (a, total_along - b),
+            Direction::Up => (a, self.total_along - b),
             Direction::Right => (b, a),
-            Direction::Left => (total_along - b, a),
+            Direction::Left => (self.total_along - b, a),
         };
         (a + MARGIN, b + MARGIN + 6.0)
-    };
-    let size = |v: &Vertex| if horizontal { (v.along, v.across) } else { (v.across, v.along) };
-    let (w, h) = if horizontal { (total_along, total_across) } else { (total_across, total_along) };
-    let (w, h) = (w + 2.0 * MARGIN, h + 2.0 * MARGIN + 12.0);
+    }
+
+    /// A vertex's width and height on the page.
+    fn size(&self, v: &Vertex) -> (f32, f32) {
+        if self.horizontal() { (v.along, v.across) } else { (v.across, v.along) }
+    }
+
+    fn rect(&self, v: &Vertex) -> [f32; 4] {
+        let ((cx, cy), (w, h)) = (self.point(v), self.size(v));
+        [cx - w / 2.0, cy - h / 2.0, w, h]
+    }
+
+    /// The drawing's size, before subgraph boxes.
+    fn extent(&self) -> (f32, f32) {
+        let (w, h) = if self.horizontal() { (self.total_along, self.total_across) } else { (self.total_across, self.total_along) };
+        (w + 2.0 * MARGIN, h + 2.0 * MARGIN + 12.0)
+    }
+}
+
+fn flow(f: &Flow) -> DiagramDrawing {
+    let mut g = Layered::new(f, matches!(f.direction, Direction::Right | Direction::Left));
+    g.order();
+    g.spread();
+    // Room for subgraph titles between layers when there are subgraphs.
+    let gap = if f.subgraphs.is_empty() { LAYER_GAP } else { LAYER_GAP + SIZE * LINE + 10.0 };
+    let frame = Frame::new(&g, f.direction, gap);
     let mut items = Vec::new();
-    // Subgraphs behind, outer first: a box around their nodes, its title at the top.
+    let (mut w, mut h) = frame.extent();
+    for rect in draw_groups(&mut items, f, &g, &frame) {
+        w = w.max(rect[0] + rect[2] + MARGIN);
+        h = h.max(rect[1] + rect[3] + MARGIN);
+    }
+    // Links, then nodes over their ends.
+    for (e, chain) in f.edges.iter().zip(&g.chains) {
+        draw_edge(&mut items, e, chain, &g, &frame);
+    }
+    for v in &g.verts {
+        let Some(node) = v.node.and_then(|i| f.nodes.get(i)) else { continue };
+        let r = frame.rect(v);
+        draw_node(&mut items, r, node.shape);
+        text(&mut items, r, &node.label, false);
+    }
+    DiagramDrawing { items, w: w.max(1.0), h: h.max(1.0), error: None }
+}
+
+/// Subgraphs behind, outer first: a box around their nodes, its title at the top. Returns the
+/// boxes.
+fn draw_groups(items: &mut Vec<GraphicItem>, f: &Flow, g: &Layered, frame: &Frame) -> Vec<[f32; 4]> {
     let mut groups: Vec<&super::Subgraph> = f.subgraphs.iter().collect();
-    groups.sort_by_key(|g| g.depth);
-    let mut group_boxes = Vec::new();
-    for g in &groups {
+    groups.sort_by_key(|s| s.depth);
+    let mut out = Vec::new();
+    for s in groups {
         let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
-        for &n in &g.nodes {
-            if let Some(v) = verts.get(n) {
-                let ((cx, cy), (vw, vh)) = (point(v), size(v));
-                b = [b[0].min(cx - vw / 2.0), b[1].min(cy - vh / 2.0), b[2].max(cx + vw / 2.0), b[3].max(cy + vh / 2.0)];
-            }
+        for r in s.nodes.iter().filter_map(|n| g.verts.get(*n)).map(|v| frame.rect(v)) {
+            b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[0] + r[2]), b[3].max(r[1] + r[3])];
         }
         if !b.iter().all(|v| v.is_finite()) {
             continue;
         }
-        let inset = 10.0 - 3.0 * g.depth.min(3) as f32;
-        let title_h = if g.title.is_empty() { 0.0 } else { SIZE * LINE + 2.0 };
+        let inset = 10.0 - 3.0 * s.depth.min(3) as f32;
+        let title_h = if s.title.is_empty() { 0.0 } else { SIZE * LINE + 2.0 };
         let rect = [b[0] - inset, b[1] - inset - title_h, b[2] - b[0] + 2.0 * inset, b[3] - b[1] + 2.0 * inset + title_h];
-        group_boxes.push((rect, g.title.clone()));
+        shape(items, rect, ShapeKind::Rectangle, Some(GROUP_FILL), GROUP_LINE, 1.0);
+        text(items, [rect[0], rect[1] + 2.0, rect[2], SIZE * LINE], &s.title, true);
+        out.push(rect);
     }
-    let (mut gw, mut gh) = (w, h);
-    for (rect, title) in &group_boxes {
-        shape(&mut items, *rect, ShapeKind::Rectangle, Some(GROUP_FILL), GROUP_LINE, 1.0);
-        text(&mut items, [rect[0], rect[1] + 2.0, rect[2], SIZE * LINE], title, true);
-        gw = gw.max(rect[0] + rect[2] + MARGIN);
-        gh = gh.max(rect[1] + rect[3] + MARGIN);
-    }
-    // Links, then nodes over their ends.
-    for (e, chain) in f.edges.iter().zip(&chains) {
-        let pts: Vec<(f32, f32)> = chain.iter().filter_map(|v| verts.get(*v)).map(&point).collect();
-        let (Some(first), Some(last)) = (chain.first().and_then(|v| verts.get(*v)), chain.last().and_then(|v| verts.get(*v))) else { continue };
-        let mut pts = pts;
-        let n_pts = pts.len();
-        if e.from == e.to {
-            // A link to itself: a loop out of the node's side.
-            let (c, (vw, vh)) = (point(first), size(first));
-            let (x, y) = (c.0 + vw / 2.0, c.1);
-            pts = vec![(x, y - vh / 4.0), (x + 18.0, y - vh / 4.0), (x + 18.0, y + vh / 4.0), (x, y + vh / 4.0)];
-        } else if n_pts >= 2 {
-            let (s, sw) = (point(first), size(first));
-            let (t, tw) = (point(last), size(last));
-            if let (Some(next), Some(prev)) = (pts.get(1).copied(), pts.get(n_pts - 2).copied()) {
-                if let Some(p) = pts.first_mut() {
-                    *p = clip_to_box(s, sw.0, sw.1, next);
-                }
-                if let Some(p) = pts.last_mut() {
-                    *p = clip_to_box(t, tw.0, tw.1, prev);
-                }
-            }
+    out
+}
+
+/// A link along its chain, cut at the boxes of its ends, with its label on its middle.
+fn draw_edge(items: &mut Vec<GraphicItem>, e: &super::Edge, chain: &[usize], g: &Layered, frame: &Frame) {
+    let (Some(first), Some(last)) = (chain.first().and_then(|v| g.verts.get(*v)), chain.last().and_then(|v| g.verts.get(*v))) else { return };
+    let mut pts: Vec<(f32, f32)> = chain.iter().filter_map(|v| g.verts.get(*v)).map(|v| frame.point(v)).collect();
+    let n = pts.len();
+    if e.from == e.to {
+        // A link to itself: a loop out of the node's side.
+        let (c, (vw, vh)) = (frame.point(first), frame.size(first));
+        let (x, y) = (c.0 + vw / 2.0, c.1);
+        pts = vec![(x, y - vh / 4.0), (x + 18.0, y - vh / 4.0), (x + 18.0, y + vh / 4.0), (x, y + vh / 4.0)];
+    } else if let (Some(next), Some(prev)) = (pts.get(1).copied(), n.checked_sub(2).and_then(|i| pts.get(i)).copied()) {
+        let (sw, tw) = (frame.size(first), frame.size(last));
+        let (s, t) = (frame.point(first), frame.point(last));
+        if let Some(p) = pts.first_mut() {
+            *p = clip_to_box(s, sw.0, sw.1, next);
         }
-        draw_link(&mut items, &pts, e.stroke, e.head, e.tail);
-        if !e.label.is_empty() && pts.len() >= 2 {
-            let mid = pts.len() / 2;
-            let (a, b) = (pts.get(mid - 1).copied().unwrap_or((0.0, 0.0)), pts.get(mid).copied().unwrap_or((0.0, 0.0)));
-            let c = if pts.len() % 2 == 1 { b } else { ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0) };
-            let (_, lw, lh) = measure(&e.label);
-            let rect = [c.0 - lw / 2.0 - 3.0, c.1 - lh / 2.0 - 1.0, lw + 6.0, lh + 2.0];
-            out_rect(&mut items, rect);
-            text(&mut items, rect, &e.label, false);
+        if let Some(p) = pts.last_mut() {
+            *p = clip_to_box(t, tw.0, tw.1, prev);
         }
     }
-    for v in &verts {
-        let Some(node) = v.node.and_then(|i| f.nodes.get(i)) else { continue };
-        let ((cx, cy), (vw, vh)) = (point(v), size(v));
-        draw_node(&mut items, [cx - vw / 2.0, cy - vh / 2.0, vw, vh], node.shape);
-        text(&mut items, [cx - vw / 2.0, cy - vh / 2.0, vw, vh], &node.label, false);
+    draw_link(items, &pts, e.stroke, e.head, e.tail);
+    if e.label.is_empty() || pts.len() < 2 {
+        return;
     }
-    DiagramDrawing { items, w: gw.max(1.0), h: gh.max(1.0), error: None }
+    let mid = pts.len() / 2;
+    let (a, b) = (pts.get(mid - 1).copied().unwrap_or((0.0, 0.0)), pts.get(mid).copied().unwrap_or((0.0, 0.0)));
+    let c = if pts.len() % 2 == 1 { b } else { ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0) };
+    let (_, lw, lh) = measure(&e.label);
+    let rect = [c.0 - lw / 2.0 - 3.0, c.1 - lh / 2.0 - 1.0, lw + 6.0, lh + 2.0];
+    out_rect(items, rect);
+    text(items, rect, &e.label, false);
 }
 
 /// The white patch under a link's label.
@@ -564,17 +632,15 @@ fn draw_link(out: &mut Vec<GraphicItem>, pts: &[(f32, f32)], stroke: Stroke, hea
     let n = line.len();
     if head == Head::Arrow
         && let (Some(&a), Some(&b)) = (line.get(n - 2), line.get(n - 1))
+        && let Some(p) = line.last_mut()
     {
-        if let Some(p) = line.last_mut() {
-            *p = toward(b, a, HEAD * 0.8);
-        }
+        *p = toward(b, a, HEAD * 0.8);
     }
     if tail == Head::Arrow
         && let (Some(&a), Some(&b)) = (line.get(1), line.first())
+        && let Some(p) = line.first_mut()
     {
-        if let Some(p) = line.first_mut() {
-            *p = toward(b, a, HEAD * 0.8);
-        }
+        *p = toward(b, a, HEAD * 0.8);
     }
     if stroke == Stroke::Dotted {
         path(out, dashes(&line, 3.0, 3.0), None, Some(LINK), width);
@@ -665,226 +731,263 @@ fn dashes(pts: &[(f32, f32)], on: f32, off: f32) -> Vec<PathSeg> {
     segs
 }
 
-/// Column spacing and rows of a sequence diagram.
-fn sequence(s: &Sequence) -> DiagramDrawing {
-    let n = s.participants.len();
-    if n == 0 {
-        return message_box(&["Empty sequence diagram", "Add a message, e.g. `Alice->>Bob: Hello`."], None);
-    }
-    let head_h = SIZE * LINE * 2.0 + 2.0 * PAD;
-    let widths: Vec<f32> = s.participants.iter().map(|p| measure(&p.name).1 + 2.0 * PAD + 8.0).map(|w| w.max(72.0)).collect();
-    // The gap after each column: room for the messages between neighbours.
-    let mut gaps: Vec<f32> = vec![48.0; n];
+/// The width of each participant's box, and the gap after each column: room for the messages
+/// and notes between neighbours.
+fn columns(s: &Sequence) -> (Vec<f32>, Vec<f32>) {
+    let widths: Vec<f32> = s.participants.iter().map(|p| (measure(&p.name).1 + 2.0 * PAD + 8.0).max(72.0)).collect();
+    let mut gaps: Vec<f32> = vec![48.0; s.participants.len()];
     let number_w = if s.autonumber { text_w("99. ") } else { 0.0 };
+    let mut widen = |k: usize, need: f32| {
+        if let Some(g) = gaps.get_mut(k) {
+            *g = g.max(need);
+        }
+    };
     for e in &s.events {
         match e {
             Event::Message { from, to, text, .. } => {
                 let (a, b) = ((*from).min(*to), (*from).max(*to));
                 let need = measure(text).1 + number_w + 24.0;
                 if a == b {
-                    if let Some(g) = gaps.get_mut(a) {
-                        *g = g.max(need + 30.0);
-                    }
-                } else {
-                    let span = (b - a) as f32;
-                    for k in a..b {
-                        if let Some(g) = gaps.get_mut(k) {
-                            *g = g.max(need / span);
-                        }
-                    }
+                    widen(a, need + 30.0);
+                }
+                for k in a..b {
+                    widen(k, need / (b - a) as f32);
                 }
             }
-            Event::Note { side: Side::Right, a, text, .. } => {
-                if let Some(g) = gaps.get_mut(*a) {
-                    *g = g.max(measure(text).1 + 2.0 * PAD + 16.0);
-                }
-            }
-            Event::Note { side: Side::Left, a, text, .. } if *a > 0 => {
-                if let Some(g) = gaps.get_mut(a - 1) {
-                    *g = g.max(measure(text).1 + 2.0 * PAD + 16.0);
-                }
-            }
+            Event::Note { side: Side::Right, a, text, .. } => widen(*a, measure(text).1 + 2.0 * PAD + 16.0),
+            Event::Note { side: Side::Left, a, text, .. } if *a > 0 => widen(a - 1, measure(text).1 + 2.0 * PAD + 16.0),
             _ => {}
         }
     }
+    (widths, gaps)
+}
+
+/// A box (`loop`, `alt`…) still open: its kind and text, its top, the leftmost and rightmost
+/// columns it holds, and where its parts (`else`) begin.
+struct OpenBox {
+    kind: String,
+    text: String,
+    top: f32,
+    left: usize,
+    right: usize,
+    parts: Vec<(f32, String)>,
+}
+
+/// A sequence diagram being laid out, row by row.
+struct Rows<'a> {
+    s: &'a Sequence,
+    widths: Vec<f32>,
+    centres: Vec<f32>,
+    /// Boxes, drawn behind everything.
+    back: Vec<GraphicItem>,
+    /// Messages and notes.
+    body: Vec<GraphicItem>,
+    y: f32,
+    number: usize,
+    open: Vec<OpenBox>,
+}
+
+/// The participant boxes' height.
+const HEAD_H: f32 = SIZE * LINE * 2.0 + 2.0 * PAD;
+
+impl Rows<'_> {
+    fn cx(&self, i: usize) -> f32 {
+        self.centres.get(i).copied().unwrap_or(0.0)
+    }
+
+    fn width(&self, i: usize) -> f32 {
+        self.widths.get(i).copied().unwrap_or(72.0)
+    }
+
+    /// The open boxes hold columns `a` to `b` too.
+    fn touch(&mut self, a: usize, b: usize) {
+        for o in &mut self.open {
+            o.left = o.left.min(a);
+            o.right = o.right.max(b);
+        }
+    }
+
+    fn event(&mut self, e: &Event) {
+        match e {
+            Event::Message { from, to, text, dashed, arrow } => self.message(*from, *to, text, *dashed, *arrow),
+            Event::Note { side, a, b, text } => self.note(*side, *a, *b, text),
+            Event::Open { kind, text } => {
+                self.y += 8.0;
+                self.open.push(OpenBox { kind: kind.clone(), text: text.clone(), top: self.y, left: usize::MAX, right: 0, parts: Vec::new() });
+                self.y += SIZE * LINE + 8.0;
+            }
+            Event::Part { text } => {
+                self.y += 6.0;
+                let y = self.y;
+                if let Some(o) = self.open.last_mut() {
+                    o.parts.push((y, text.clone()));
+                }
+                self.y += SIZE * LINE + 6.0;
+            }
+            Event::Close => self.close(),
+        }
+    }
+
+    fn message(&mut self, from: usize, to: usize, t: &str, dashed: bool, arrow: Arrow) {
+        let label = if self.s.autonumber {
+            self.number += 1;
+            format!("{}. {t}", self.number)
+        } else {
+            t.to_string()
+        };
+        let (_, lw, lh) = measure(&label);
+        self.y += lh;
+        let y = self.y;
+        let (x1, x2) = (self.cx(from), self.cx(to));
+        self.touch(from.min(to), from.max(to));
+        let pts = if from == to {
+            text(&mut self.body, [x1 + 4.0, y - lh - 2.0, lw + 8.0, lh], &label, false);
+            vec![(x1, y), (x1 + 36.0, y), (x1 + 36.0, y + 18.0), (x1 + 2.0, y + 18.0)]
+        } else {
+            text(&mut self.body, [x1.min(x2), y - lh - 2.0, (x2 - x1).abs(), lh], &label, false);
+            vec![(x1, y), (x2, y)]
+        };
+        let head = match arrow {
+            Arrow::Filled | Arrow::Open => Head::Arrow,
+            Arrow::None => Head::None,
+            Arrow::Cross => Head::Cross,
+        };
+        draw_link(&mut self.body, &pts, if dashed { Stroke::Dotted } else { Stroke::Solid }, head, Head::None);
+        self.y += if from == to { 30.0 } else { 14.0 };
+    }
+
+    fn note(&mut self, side: Side, a: usize, b: usize, t: &str) {
+        let (_, tw, th) = measure(t);
+        let (w, h) = (tw + 2.0 * PAD, th + 2.0 * PAD);
+        let (l, r) = (a.min(b), a.max(b));
+        let x = match side {
+            Side::Left => self.cx(l) - 12.0 - w,
+            Side::Right => self.cx(r) + 12.0,
+            Side::Over if l == r => self.cx(l) - w / 2.0,
+            Side::Over => self.cx(l) - 16.0,
+        };
+        let w = if side == Side::Over && l != r { (self.cx(r) - self.cx(l) + 32.0).max(w) } else { w };
+        self.touch(l, r);
+        self.y += 6.0;
+        shape(&mut self.body, [x, self.y, w, h], ShapeKind::Rectangle, Some(NOTE_FILL), NOTE_LINE, 1.0);
+        text(&mut self.body, [x, self.y, w, h], t, false);
+        self.y += h + 10.0;
+    }
+
+    /// The box behind what it holds, its kind in a tab and its parts split by dashed lines.
+    fn close(&mut self) {
+        self.y += 8.0;
+        let Some(o) = self.open.pop() else { return };
+        let (l, r) = if o.left == usize::MAX { (0, 0) } else { (o.left, o.right) };
+        let x0 = self.cx(l) - self.width(l) / 2.0 - 8.0;
+        let x1 = self.cx(r) + self.width(r) / 2.0 + 8.0;
+        let (top, row) = (o.top, SIZE * LINE + 2.0);
+        let fill = (o.kind == "rect").then_some(GROUP_FILL);
+        self.back.push(GraphicItem::Shape {
+            rect: [x0, top, x1 - x0, self.y - top],
+            kind: ShapeKind::Rectangle,
+            fill,
+            stroke: Some(GROUP_LINE),
+            stroke_width: 1.0,
+        });
+        if o.kind != "rect" {
+            let tab = text_w(&o.kind) + 12.0;
+            let corner = polygon(&[(x0, top), (x0 + tab, top), (x0 + tab, top + row - 6.0), (x0 + tab - 6.0, top + row), (x0, top + row)]);
+            path(&mut self.back, corner, Some(WHITE), Some(GROUP_LINE), 1.0);
+            text(&mut self.back, [x0, top, tab, row], &o.kind, true);
+            if !o.text.is_empty() {
+                text(&mut self.back, [x0 + tab, top, x1 - x0 - tab, row], &format!("[{}]", o.text), false);
+            }
+        }
+        for (py, pt) in &o.parts {
+            path(&mut self.back, dashes(&[(x0, *py), (x1, *py)], 4.0, 3.0), None, Some(GROUP_LINE), 1.0);
+            if !pt.is_empty() {
+                text(&mut self.back, [x0, py + 1.0, x1 - x0, SIZE * LINE], &format!("[{pt}]"), false);
+            }
+        }
+        // An outer box holds everything this one held.
+        self.touch(l, r);
+        self.y += 4.0;
+    }
+
+    /// Lifelines, and the participants at the top and the bottom.
+    fn participants(&mut self) {
+        let bottom = self.y;
+        for (k, p) in self.s.participants.iter().enumerate() {
+            let (x, w) = (self.cx(k), self.width(k));
+            path(&mut self.back, dashes(&[(x, MARGIN + HEAD_H), (x, bottom)], 3.0, 3.0), None, Some(GROUP_LINE), 1.0);
+            for top in [MARGIN, bottom] {
+                participant(&mut self.back, [x - w / 2.0, top, w, HEAD_H], &p.name, p.actor);
+            }
+        }
+    }
+}
+
+/// A participant's box, or for an actor a figure over the name.
+fn participant(items: &mut Vec<GraphicItem>, r: [f32; 4], name: &str, actor: bool) {
+    if !actor {
+        shape(items, r, ShapeKind::Rectangle, Some(NODE_FILL), NODE_LINE, 1.0);
+        text(items, r, name, false);
+        return;
+    }
+    let (hx, hy) = (r[0] + r[2] / 2.0, r[1] + 7.0);
+    shape(items, [hx - 5.0, hy - 5.0, 10.0, 10.0], ShapeKind::Ellipse, Some(WHITE), NODE_LINE, 1.0);
+    let limbs = vec![
+        PathSeg::Move(hx, hy + 5.0),
+        PathSeg::Line(hx, hy + 15.0),
+        PathSeg::Move(hx - 8.0, hy + 9.0),
+        PathSeg::Line(hx + 8.0, hy + 9.0),
+        PathSeg::Move(hx, hy + 15.0),
+        PathSeg::Line(hx - 6.0, hy + 23.0),
+        PathSeg::Move(hx, hy + 15.0),
+        PathSeg::Line(hx + 6.0, hy + 23.0),
+    ];
+    path(items, limbs, None, Some(NODE_LINE), 1.0);
+    text(items, [r[0], r[1] + 26.0, r[2], r[3] - 26.0], name, false);
+}
+
+/// Column spacing and rows of a sequence diagram.
+fn sequence(s: &Sequence) -> DiagramDrawing {
+    if s.participants.is_empty() {
+        return message_box(&["Empty sequence diagram", "Add a message, e.g. `Alice->>Bob: Hello`."], None);
+    }
+    let (widths, gaps) = columns(s);
     // Column centres.
-    let mut centres = Vec::with_capacity(n);
+    let mut centres = Vec::with_capacity(widths.len());
     let mut x = MARGIN + 60.0;
-    for k in 0..n {
-        let w = widths.get(k).copied().unwrap_or(72.0);
-        let prev = if k == 0 { 0.0 } else { widths.get(k - 1).copied().unwrap_or(72.0) / 2.0 + gaps.get(k - 1).copied().unwrap_or(48.0) };
-        x += prev + if k == 0 { 0.0 } else { w / 2.0 };
+    for (k, w) in widths.iter().enumerate() {
+        if let Some(prev) = k.checked_sub(1) {
+            x += widths.get(prev).copied().unwrap_or(72.0) / 2.0 + gaps.get(prev).copied().unwrap_or(48.0) + w / 2.0;
+        }
         centres.push(x);
     }
-    let cx = |i: usize| centres.get(i).copied().unwrap_or(0.0);
-    let mut items = Vec::new();
-    let mut body = Vec::new();
-    let mut y = MARGIN + head_h + 16.0;
-    let mut number = 0usize;
-    // Open boxes: kind and text, top, leftmost and rightmost column touched.
-    let mut open: Vec<(String, String, f32, usize, usize, Vec<(f32, String)>)> = Vec::new();
-    let touch = |open: &mut Vec<(String, String, f32, usize, usize, Vec<(f32, String)>)>, a: usize, b: usize| {
-        for o in open.iter_mut() {
-            o.3 = o.3.min(a);
-            o.4 = o.4.max(b);
-        }
-    };
-    for e in &s.events {
-        match e {
-            Event::Message { from, to, text: t, dashed, arrow } => {
-                let label = if s.autonumber {
-                    number += 1;
-                    format!("{number}. {t}")
-                } else {
-                    t.clone()
-                };
-                let (_, _, lh) = measure(&label);
-                y += lh;
-                let (x1, x2) = (cx(*from), cx(*to));
-                touch(&mut open, (*from).min(*to), (*from).max(*to));
-                let pts: Vec<(f32, f32)> = if from == to {
-                    let r = vec![(x1, y), (x1 + 36.0, y), (x1 + 36.0, y + 18.0), (x1 + 2.0, y + 18.0)];
-                    text(&mut body, [x1 + 4.0, y - lh - 2.0, measure(&label).1 + 8.0, lh], &label, false);
-                    r
-                } else {
-                    text(&mut body, [x1.min(x2), y - lh - 2.0, (x2 - x1).abs(), lh], &label, false);
-                    vec![(x1, y), (x2, y)]
-                };
-                let stroke = if *dashed { Stroke::Dotted } else { Stroke::Solid };
-                let head = match arrow {
-                    Arrow::Filled => Head::Arrow,
-                    Arrow::None => Head::None,
-                    Arrow::Cross => Head::Cross,
-                    Arrow::Open => Head::Arrow,
-                };
-                draw_link(&mut body, &pts, stroke, head, Head::None);
-                y += if from == to { 30.0 } else { 14.0 };
-            }
-            Event::Note { side, a, b, text: t } => {
-                let (_, tw, th) = measure(t);
-                let w = tw + 2.0 * PAD;
-                let h = th + 2.0 * PAD;
-                let (l, r) = ((*a).min(*b), (*a).max(*b));
-                let x = match side {
-                    Side::Left => cx(l) - 12.0 - w,
-                    Side::Right => cx(r) + 12.0,
-                    Side::Over if l == r => cx(l) - w / 2.0,
-                    Side::Over => cx(l) - 16.0,
-                };
-                let w = if *side == Side::Over && l != r { (cx(r) - cx(l) + 32.0).max(w) } else { w };
-                touch(&mut open, l, r);
-                y += 6.0;
-                shape(&mut body, [x, y, w, h], ShapeKind::Rectangle, Some(NOTE_FILL), NOTE_LINE, 1.0);
-                text(&mut body, [x, y, w, h], t, false);
-                y += h + 10.0;
-            }
-            Event::Open { kind, text: t } => {
-                y += 8.0;
-                open.push((kind.clone(), t.clone(), y, usize::MAX, 0, Vec::new()));
-                y += SIZE * LINE + 8.0;
-            }
-            Event::Part { text: t } => {
-                y += 6.0;
-                if let Some(o) = open.last_mut() {
-                    o.5.push((y, t.clone()));
-                }
-                y += SIZE * LINE + 6.0;
-            }
-            Event::Close => {
-                y += 8.0;
-                if let Some((kind, t, top, l, r, parts)) = open.pop() {
-                    let (l, r) = if l == usize::MAX { (0, 0) } else { (l, r) };
-                    let x0 = cx(l) - widths.get(l).copied().unwrap_or(72.0) / 2.0 - 8.0;
-                    let x1 = cx(r) + widths.get(r).copied().unwrap_or(72.0) / 2.0 + 8.0;
-                    // The box behind what it holds.
-                    let rect = [x0, top, x1 - x0, y - top];
-                    let fill = if kind == "rect" { Some(GROUP_FILL) } else { None };
-                    items.push(GraphicItem::Shape { rect, kind: ShapeKind::Rectangle, fill, stroke: Some(GROUP_LINE), stroke_width: 1.0 });
-                    if kind != "rect" {
-                        let tab = text_w(&kind) + 12.0;
-                        path(
-                            &mut items,
-                            polygon(&[
-                                (x0, top),
-                                (x0 + tab, top),
-                                (x0 + tab, top + SIZE * LINE - 4.0),
-                                (x0 + tab - 6.0, top + SIZE * LINE + 2.0),
-                                (x0, top + SIZE * LINE + 2.0),
-                            ]),
-                            Some(WHITE),
-                            Some(GROUP_LINE),
-                            1.0,
-                        );
-                        text(&mut items, [x0, top, tab, SIZE * LINE + 2.0], &kind, true);
-                        if !t.is_empty() {
-                            text(&mut items, [x0 + tab, top, x1 - x0 - tab, SIZE * LINE + 2.0], &format!("[{t}]"), false);
-                        }
-                    }
-                    for (py, pt) in parts {
-                        path(&mut items, dashes(&[(x0, py), (x1, py)], 4.0, 3.0), None, Some(GROUP_LINE), 1.0);
-                        if !pt.is_empty() {
-                            text(&mut items, [x0, py + 1.0, x1 - x0, SIZE * LINE], &format!("[{pt}]"), false);
-                        }
-                    }
-                    // An outer box holds everything this one held.
-                    touch(&mut open, l, r);
-                }
-                y += 4.0;
-            }
-        }
-    }
-    y += 16.0;
-    // Lifelines, then the participants at the top and the bottom.
-    for (k, p) in s.participants.iter().enumerate() {
-        let x = cx(k);
-        path(&mut items, dashes(&[(x, MARGIN + head_h), (x, y)], 3.0, 3.0), None, Some(GROUP_LINE), 1.0);
-        let w = widths.get(k).copied().unwrap_or(72.0);
-        for top in [MARGIN, y] {
-            let r = [x - w / 2.0, top, w, head_h];
-            if p.actor {
-                // A figure over the name.
-                let (hx, hy) = (x, top + 7.0);
-                shape(&mut items, [hx - 5.0, hy - 5.0, 10.0, 10.0], ShapeKind::Ellipse, Some(WHITE), NODE_LINE, 1.0);
-                path(
-                    &mut items,
-                    vec![
-                        PathSeg::Move(hx, hy + 5.0),
-                        PathSeg::Line(hx, hy + 15.0),
-                        PathSeg::Move(hx - 8.0, hy + 9.0),
-                        PathSeg::Line(hx + 8.0, hy + 9.0),
-                        PathSeg::Move(hx, hy + 15.0),
-                        PathSeg::Line(hx - 6.0, hy + 23.0),
-                        PathSeg::Move(hx, hy + 15.0),
-                        PathSeg::Line(hx + 6.0, hy + 23.0),
-                    ],
-                    None,
-                    Some(NODE_LINE),
-                    1.0,
-                );
-                text(&mut items, [r[0], top + 26.0, w, head_h - 26.0], &p.name, false);
-            } else {
-                shape(&mut items, r, ShapeKind::Rectangle, Some(NODE_FILL), NODE_LINE, 1.0);
-                text(&mut items, r, &p.name, false);
-            }
-        }
-    }
-    items.extend(body);
     let right =
         centres.last().copied().unwrap_or(0.0) + widths.last().copied().unwrap_or(72.0) / 2.0 + gaps.last().copied().unwrap_or(48.0).max(60.0);
-    let w = right + MARGIN;
-    let h = y + head_h + MARGIN;
-    // Anything drawn left of the first column (a note on its left).
-    let min_x = items.iter().filter_map(|i| match i {
-        GraphicItem::Shape { rect, .. } | GraphicItem::Text { rect, .. } => Some(rect[0]),
-        _ => None,
-    });
-    let shift = (MARGIN - min_x.fold(f32::INFINITY, f32::min)).max(0.0);
+    let mut rows = Rows { s, widths, centres, back: Vec::new(), body: Vec::new(), y: MARGIN + HEAD_H + 16.0, number: 0, open: Vec::new() };
+    for e in &s.events {
+        rows.event(e);
+    }
+    rows.y += 16.0;
+    rows.participants();
+    let h = rows.y + HEAD_H + MARGIN;
+    let mut items = rows.back;
+    items.extend(rows.body);
+    // Anything drawn left of the first column (a note on its left) moves everything right.
+    let min_x = items
+        .iter()
+        .filter_map(|i| match i {
+            GraphicItem::Shape { rect, .. } | GraphicItem::Text { rect, .. } => Some(rect[0]),
+            _ => None,
+        })
+        .fold(f32::INFINITY, f32::min);
+    let shift = (MARGIN - min_x).max(0.0);
     if shift > 0.0 && shift.is_finite() {
         for it in &mut items {
             shift_item(it, shift);
         }
     }
-    DiagramDrawing { items, w: w + shift, h, error: None }
+    let shift = if shift.is_finite() { shift } else { 0.0 };
+    DiagramDrawing { items, w: right + MARGIN + shift, h, error: None }
 }
 
 fn shift_item(it: &mut GraphicItem, dx: f32) {

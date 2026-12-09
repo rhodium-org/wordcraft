@@ -596,3 +596,41 @@ fn the_styles_pane_scroll_bar_leaves_the_style_markers_clear() {
         );
     }
 }
+
+/// Insert › Diagram opens the Diagram Source pane; what is typed there that reads as a diagram
+/// changes it on the page, and a line that can't be read leaves the diagram as it was.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_diagram_source_pane_edits_the_selected_diagram_as_you_type() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = crate::WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+    app.run("insert.diagram", serde_json::json!({"source": "graph TD\nA-->B", "pane": true})).unwrap();
+    let mut h = pane_harness(app);
+    assert!(super::open(h.state()).contains(&Pane::DiagramSource));
+    let source = |h: &egui_kittest::Harness<'static, crate::WordApp>| {
+        wordcraft_engine::cmd::diagram::selected_diagram(&h.state().session).map(|m| m.source.clone()).unwrap_or_default()
+    };
+    h.get_by_label("Diagram source").focus();
+    h.run_steps(2);
+    press(&mut h, egui::Key::End, egui::Modifiers::COMMAND);
+    h.input_mut().events.push(egui::Event::Text("\nB-->C".into()));
+    h.run_steps(3);
+    assert_eq!(source(&h), "graph TD\nA-->B\nB-->C", "typed into the diagram");
+    let steps = h.state().session.undo_depth();
+    h.input_mut().events.push(egui::Event::Text("\nC-->D".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().session.undo_depth(), steps, "typing on is the same undo step");
+    h.input_mut().events.push(egui::Event::Text("\nD -->".into()));
+    h.run_steps(3);
+    assert_eq!(source(&h), "graph TD\nA-->B\nB-->C\nC-->D", "a line that can't be read leaves the diagram as it was");
+    assert!(h.query_by_label_contains("Line 5").is_some(), "and says which");
+    // Without a diagram selected the pane goes.
+    for (id, v) in
+        [("caret.docEnd", serde_json::json!({})), ("text.newParagraph", serde_json::json!({})), ("text.insert", serde_json::json!({"text": "after"}))]
+    {
+        h.state_mut().session.run(id, &v).unwrap();
+    }
+    h.run_steps(2);
+    assert!(!super::open(h.state()).contains(&Pane::DiagramSource));
+}

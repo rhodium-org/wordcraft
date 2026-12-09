@@ -92,6 +92,7 @@ use wordcraft_engine::Session;
 pub use control::ControlRequest;
 pub use dialogs::dialogs_chart;
 pub use dialogs::dialogs_controls;
+pub use dialogs::dialogs_diagram;
 pub use dialogs::dialogs_insert;
 pub use dialogs::dialogs_keyboard;
 pub use dialogs::dialogs_layout;
