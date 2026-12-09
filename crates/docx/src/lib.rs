@@ -9,6 +9,7 @@
 
 mod bibliography;
 mod chart_spec;
+mod chart_workbook;
 mod crypt;
 mod custom;
 mod flat;

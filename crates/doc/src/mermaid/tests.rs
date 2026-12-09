@@ -221,3 +221,66 @@ fn many_long_links_stay_bounded() {
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     well_placed(&d);
 }
+
+/// A chunk of `kind` holding `data`, with its CRC.
+fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = (data.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc = Crc::new();
+    crc.update(kind);
+    crc.update(data);
+    out.extend_from_slice(&crc.finish().to_be_bytes());
+    out
+}
+
+fn tiny_png() -> Vec<u8> {
+    let mut png = PNG_SIGNATURE.to_vec();
+    png.extend(chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]));
+    png.extend(chunk(b"IDAT", &[1, 2, 3]));
+    png.extend(chunk(b"IEND", &[]));
+    png
+}
+
+#[test]
+fn a_pictures_source_rides_in_a_png_text_chunk() {
+    // The CRC PNG uses: every PNG ends with this end chunk.
+    assert!(chunk(b"IEND", &[]).ends_with(&[0xAE, 0x42, 0x60, 0x82]));
+    let png = tiny_png();
+    assert_eq!(source_from_png(&png), None);
+    let src = "flowchart LR\nA[Ünïcode] --> B";
+    let with = png_with_source(&png, src).unwrap();
+    assert_eq!(source_from_png(&with).as_deref(), Some(src));
+    // Right after the header chunk, and the rest of the picture unchanged.
+    assert_eq!(with.get(33 + 4..33 + 8), Some(&b"iTXt"[..]));
+    assert!(with.ends_with(&png[33..]));
+    // Writing it again replaces it.
+    let again = png_with_source(&with, "graph TD\nX-->Y").unwrap();
+    assert_eq!(source_from_png(&again).as_deref(), Some("graph TD\nX-->Y"));
+    assert_eq!(again.windows(4).filter(|w| *w == b"iTXt").count(), 1);
+    // A long source is cut as a diagram's source is.
+    let long = format!("graph TD\n{}", "%% x\n".repeat(MAX_SOURCE));
+    assert_eq!(source_from_png(&png_with_source(&png, &long).unwrap()).map(|s| s.len()), Some(MAX_SOURCE));
+}
+
+#[test]
+fn hostile_pictures_hold_no_source() {
+    assert_eq!(png_with_source(b"GIF89a", "graph TD"), None);
+    assert_eq!(source_from_png(b""), None);
+    let png = png_with_source(&tiny_png(), "graph TD").unwrap();
+    // Cut anywhere, a length past the end, another keyword, compressed text, bad UTF-8.
+    for n in 0..png.len() {
+        let _ = source_from_png(&png[..n]);
+    }
+    let mut huge = PNG_SIGNATURE.to_vec();
+    huge.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
+    huge.extend_from_slice(b"iTXt");
+    assert_eq!(source_from_png(&huge), None);
+    for data in [&b"other:key\0\0\0\0\0graph TD"[..], b"wordcraft:mermaid\0\x01\0\0\0x\x9c", b"wordcraft:mermaid\0\0\0\0\0\xff\xfe"] {
+        let mut p = PNG_SIGNATURE.to_vec();
+        p.extend(chunk(b"IHDR", &[0; 13]));
+        p.extend(chunk(b"iTXt", data));
+        p.extend(chunk(b"IEND", &[]));
+        assert_eq!(source_from_png(&p), None, "{data:?}");
+    }
+}
