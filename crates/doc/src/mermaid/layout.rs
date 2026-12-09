@@ -28,6 +28,10 @@ const LAYER_GAP: f32 = 44.0;
 const MARGIN: f32 = 8.0;
 /// Arrowhead length.
 const HEAD: f32 = 7.0;
+/// Most points long links pass through, all together: past it a link is drawn straight.
+const MAX_POINTS: usize = 4_000;
+/// Most dashes in one dashed line: a longer line has longer dashes.
+const MAX_DASHES: f32 = 200.0;
 
 const NODE_FILL: Rgb = Rgb(0xE8, 0xF0, 0xFE);
 const NODE_LINE: Rgb = Rgb(0x3B, 0x5B, 0xA5);
@@ -285,6 +289,8 @@ impl Layered {
         for e in &f.edges {
             let (la, lb) = (at(e.from), at(e.to));
             let mids: Vec<usize> = (la.min(lb) + 1..la.max(lb)).collect();
+            // Past the cap, straight from end to end.
+            let mids = if verts.len() + mids.len() > f.nodes.len() + MAX_POINTS { Vec::new() } else { mids };
             let ordered: Vec<usize> = if la <= lb { mids } else { mids.into_iter().rev().collect() };
             let mut chain = vec![e.from];
             for l in ordered {
@@ -699,6 +705,15 @@ fn end_mark(out: &mut Vec<GraphicItem>, a: (f32, f32), b: (f32, f32), head: Head
 
 /// A polyline as dashes `on` long with `off` between.
 fn dashes(pts: &[(f32, f32)], on: f32, off: f32) -> Vec<PathSeg> {
+    let total: f32 = pts
+        .windows(2)
+        .filter_map(|p| Some((p.first()?, p.get(1)?)))
+        .map(|(a, b)| ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt())
+        .filter(|l| l.is_finite())
+        .sum();
+    // Longer dashes on a long line, so it has at most `MAX_DASHES`.
+    let k = (total / (on + off) / MAX_DASHES).max(1.0);
+    let (on, off) = (on * k, off * k);
     let mut segs = Vec::new();
     let mut drawing = true;
     let mut left = on;

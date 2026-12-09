@@ -28,8 +28,11 @@ mod tests;
 
 pub use layout::{DiagramDrawing, items};
 
-/// Longest source kept, bytes.
-pub const MAX_SOURCE: usize = 64 * 1024;
+/// Longest source kept, bytes: it fits a picture's description with room to spare (see
+/// [`picture_description`] and `para::MAX_ALT_TEXT`), so a file keeps it whole.
+pub const MAX_SOURCE: usize = 8 * 1024;
+/// Longest alternative text kept beside the source in a picture's description, characters.
+const MAX_DESCRIPTION_ALT: usize = 1_000;
 /// Most lines read.
 pub const MAX_LINES: usize = 5_000;
 /// Most nodes in a flowchart, and participants in a sequence diagram.
@@ -84,7 +87,7 @@ const ALT_MARK: &str = "%% alt: ";
 
 /// The description of a picture standing for a diagram with `source` and `alt` text.
 pub fn picture_description(source: &str, alt: &str) -> String {
-    let alt: String = alt.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let alt: String = alt.chars().take(MAX_DESCRIPTION_ALT).map(|c| if c.is_control() { ' ' } else { c }).collect();
     if alt.trim().is_empty() { format!("{PICTURE_MARK}\n{source}") } else { format!("{PICTURE_MARK}\n{ALT_MARK}{}\n{source}", alt.trim()) }
 }
 

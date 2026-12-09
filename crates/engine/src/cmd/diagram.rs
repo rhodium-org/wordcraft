@@ -43,7 +43,8 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{} → [{index, source, type, error: {line, message} | null}] (the body's diagrams, in reading order)"#)
             .pure(),
         CommandSpec::new("diagram.source", "Diagram Source", "Diagram › Source", source)
-            .params(r#"{"index"?: n (the body's n-th diagram, 0 first, which is then selected; default: the selected one)} → {source, type: "flowchart"|"sequence"|"unsupported", error: {line, message} | null}"#),
+            .params(r#"{"index"?: n (the body's n-th diagram, 0 first; default: the selected one)} → {source, type: "flowchart"|"sequence"|"unsupported", error: {line, message} | null}"#)
+            .pure(),
         CommandSpec::new("diagram.setSource", "Change Diagram Source", "Diagram › Source", set_source)
             .params(concat!(r#"{"source": "#, source_doc!(), r#", "index"?: n (the body's n-th diagram, 0 first; default: the selected one)} → {width, height, type} (refused with the line that can't be read; the diagram stays as it was)"#)),
         CommandSpec::new("diagram.sourcePane", "Diagram Source Pane", "Diagram › Source", |s, v| {
@@ -87,9 +88,7 @@ fn pick(s: &mut Session, v: &Value) -> Result<(), CmdError> {
             selected_diagram(s).map(|_| ()).ok_or_else(|| CmdError::Disabled("select a diagram first, or give `index`".into()))
         }
         Some(_) => {
-            let i = p::u64(v, "index")
-                .and_then(|i| usize::try_from(i).ok())
-                .ok_or_else(|| CmdError::Params("`index`: the body's n-th diagram, 0 first".into()))?;
+            let i = index_of(v)?;
             let all = body_diagrams(s);
             let (pos, _) = all.get(i).ok_or_else(|| CmdError::Params(format!("no diagram {i}: the body has {}", all.len())))?;
             let mut end = pos.clone();
@@ -192,14 +191,60 @@ pub(crate) fn as_pictures(doc: &Document) -> Option<Document> {
     Some(out)
 }
 
+/// Every picture key a story's objects show (pictures, chart and diagram pictures, group
+/// members), and the page background's.
+fn pictures_shown(doc: &Document) -> std::collections::HashSet<String> {
+    fn object(o: &InlineObject, depth: usize, out: &mut std::collections::HashSet<String>) {
+        match o {
+            InlineObject::Image { media, .. } => {
+                out.insert(media.clone());
+            }
+            InlineObject::Graphic { graphic, .. } => {
+                for i in &graphic.items {
+                    if let wordcraft_doc::graphic::GraphicItem::Image { media, .. } = i {
+                        out.insert(media.clone());
+                    }
+                }
+            }
+            InlineObject::Group { children, .. } if depth < 16 => children.iter().for_each(|c| object(&c.obj, depth + 1, out)),
+            _ => {}
+        }
+    }
+    let mut out = std::collections::HashSet::new();
+    let stories = std::iter::once(StoryRef::Body).chain(doc.parts.keys().map(|id| StoryRef::Part(*id)));
+    for story in stories {
+        for path in doc.para_paths(story) {
+            for o in doc.para(story, &path).map(|p| p.objects.as_slice()).unwrap_or(&[]) {
+                object(o, 0, &mut out);
+            }
+        }
+    }
+    if let Some(p) = &doc.settings.page_picture {
+        out.insert(p.media.clone());
+    }
+    out
+}
+
 /// Pictures that stand for diagrams (see [`as_pictures`]) made diagrams again.
 pub(crate) fn restore(doc: &mut Document) {
     let stands = |o: &InlineObject| matches!(o, InlineObject::Image { alt, .. } if alt.starts_with(mermaid::PICTURE_MARK));
+    let mut gone: Vec<String> = Vec::new();
     doc.objects_mut(&stands, &mut |o| {
-        let InlineObject::Image { w, h, alt, float, .. } = o else { return };
+        let InlineObject::Image { media, w, h, alt, float, .. } = o else { return };
         let Some((source, alt)) = mermaid::from_picture_description(alt) else { return };
+        gone.push(media.clone());
         *o = InlineObject::Graphic { w: *w, h: *h, alt, float: float.clone(), graphic: Arc::new(diagram_graphic(&source)) };
     });
+    if gone.is_empty() {
+        return;
+    }
+    // Their pictures go, unless something else still shows them.
+    let used = pictures_shown(doc);
+    for key in gone {
+        if !used.contains(&key) {
+            doc.media.remove(&key);
+        }
+    }
 }
 
 /// `source` checked: a diagram WordCraft can't read is refused with its line.
@@ -252,9 +297,19 @@ fn insert(s: &mut Session, v: &Value) -> CmdResult {
 }
 
 fn source(s: &mut Session, v: &Value) -> CmdResult {
-    pick(s, v)?;
-    let spec = selected_diagram(s).ok_or_else(|| CmdError::Disabled("select a diagram first".into()))?;
+    let spec = match v.get("index").filter(|i| !i.is_null()) {
+        Some(_) => {
+            let i = index_of(v)?;
+            let all = body_diagrams(s);
+            all.get(i).map(|(_, m)| m.clone()).ok_or_else(|| CmdError::Params(format!("no diagram {i}: the body has {}", all.len())))?
+        }
+        None => selected_diagram(s).ok_or_else(|| CmdError::Disabled("select a diagram first, or give `index`".into()))?,
+    };
     Ok(describe(&spec))
+}
+
+fn index_of(v: &Value) -> Result<usize, CmdError> {
+    p::u64(v, "index").and_then(|i| usize::try_from(i).ok()).ok_or_else(|| CmdError::Params("`index`: the body's n-th diagram, 0 first".into()))
 }
 
 fn set_source(s: &mut Session, v: &Value) -> CmdResult {

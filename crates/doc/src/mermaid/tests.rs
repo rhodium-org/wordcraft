@@ -194,3 +194,30 @@ fn hostile_sources_never_panic_and_stay_bounded() {
 fn front_matter_is_skipped() {
     assert!(matches!(parse("---\ntitle: x\n---\nflowchart TD\nA-->B"), Ok(Diagram::Flow(_))));
 }
+
+#[test]
+fn a_box_of_participants_ends_without_a_drawn_box() {
+    let Ok(Diagram::Sequence(s)) = parse("sequenceDiagram\nbox Aqua Team\nparticipant A\nparticipant B\nend\nloop again\nA->>B: hi\nend") else {
+        panic!("not read")
+    };
+    assert_eq!(s.events.iter().filter(|e| matches!(e, Event::Close)).count(), 1, "only the loop is drawn");
+    assert!(parse("sequenceDiagram\nbox x\nend\nend").is_err());
+    assert!(parse("sequenceDiagram\nbox x\nelse y\nend").is_err());
+}
+
+#[test]
+fn many_long_links_stay_bounded() {
+    let mut src = String::from("flowchart TD\n");
+    for i in 0..499 {
+        src.push_str(&format!("n{i}-->n{}\n", i + 1));
+    }
+    while src.len() < MAX_SOURCE - 20 {
+        src.push_str("n0-.->n499\n");
+    }
+    let start = std::time::Instant::now();
+    let d = items(&src);
+    let segs: usize = d.items.iter().map(|i| if let GraphicItem::Path { segs, .. } = i { segs.len() } else { 1 }).sum();
+    assert!(segs < 2_000_000, "{segs} segments");
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    well_placed(&d);
+}

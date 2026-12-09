@@ -104,19 +104,20 @@ const PARTS: [&str; 3] = ["else", "and", "option"];
 
 pub(super) fn parse(lines: impl Iterator<Item = (usize, String)>) -> Result<Sequence, ParseError> {
     let mut s = Sequence::default();
-    let mut depth = 0usize;
+    // The boxes open now: drawn (`loop`, `alt`…) or not (`box`, which groups participants).
+    let mut open: Vec<bool> = Vec::new();
     let mut last = 1;
     for (no, line) in lines {
         last = no;
-        statement(&mut s, &mut depth, &line).map_err(|message| ParseError { line: no, message })?;
+        statement(&mut s, &mut open, &line).map_err(|message| ParseError { line: no, message })?;
     }
-    if depth > 0 {
+    if !open.is_empty() {
         return Err(ParseError { line: last, message: "a box (`loop`, `alt`…) has no `end`".into() });
     }
     Ok(s)
 }
 
-fn statement(s: &mut Sequence, depth: &mut usize, line: &str) -> Result<(), String> {
+fn statement(s: &mut Sequence, open: &mut Vec<bool>, line: &str) -> Result<(), String> {
     let (first, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(a, b)| (a, b.trim()));
     match first {
         "participant" | "actor" => {
@@ -135,22 +136,31 @@ fn statement(s: &mut Sequence, depth: &mut usize, line: &str) -> Result<(), Stri
             s.autonumber = true;
             Ok(())
         }
-        "activate" | "deactivate" | "title" | "accTitle" | "accDescr" | "accTitle:" | "accDescr:" | "create" | "destroy" | "box" | "links"
-        | "link" | "properties" | "details" => Ok(()),
-        "end" if rest.is_empty() => {
-            *depth = depth.checked_sub(1).ok_or("`end` without a box to end")?;
-            s.push(Event::Close)
+        "activate" | "deactivate" | "title" | "accTitle" | "accDescr" | "accTitle:" | "accDescr:" | "create" | "destroy" | "links" | "link"
+        | "properties" | "details" => Ok(()),
+        "end" if rest.is_empty() => match open.pop() {
+            Some(true) => s.push(Event::Close),
+            Some(false) => Ok(()),
+            None => Err("`end` without a box to end".into()),
+        },
+        // A group of participants: kept, not drawn.
+        "box" => {
+            if open.len() >= MAX_DEPTH {
+                return Err(format!("boxes nest at most {MAX_DEPTH} deep"));
+            }
+            open.push(false);
+            Ok(())
         }
         "Note" | "note" => note(s, rest),
         _ if BOXES.contains(&first) => {
-            if *depth >= MAX_DEPTH {
+            if open.len() >= MAX_DEPTH {
                 return Err(format!("boxes nest at most {MAX_DEPTH} deep"));
             }
-            *depth += 1;
+            open.push(true);
             s.push(Event::Open { kind: first.to_string(), text: label(rest) })
         }
         _ if PARTS.contains(&first) => {
-            if *depth == 0 {
+            if open.last() != Some(&true) {
                 return Err(format!("`{first}` outside a box"));
             }
             s.push(Event::Part { text: label(rest) })

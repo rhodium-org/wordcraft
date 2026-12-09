@@ -201,3 +201,38 @@ fn a_diagrams_alternative_text_survives_the_round_trip() {
     assert_eq!(wordcraft_doc::mermaid::from_picture_description(&d), Some(("graph TD\nA-->B".into(), "Steps of the plan".into())));
     assert_eq!(wordcraft_doc::mermaid::from_picture_description("A picture of a cat"), None);
 }
+
+#[test]
+fn saving_and_opening_again_and_again_keeps_one_picture_and_a_long_source_whole() {
+    let mut src = String::from("flowchart TD\n");
+    let mut i = 0;
+    while src.len() < wordcraft_doc::mermaid::MAX_SOURCE - 40 {
+        src.push_str(&format!("n{i}[Step {i}] --> n{}\n", i + 1));
+        i += 1;
+    }
+    assert!(src.len() > wordcraft_doc::para::MAX_ALT_TEXT / 2);
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    run(&mut s, "insert.diagram", json!({"source": src}));
+    for ext in ["docx", "odt"] {
+        let mut doc = s.doc.clone();
+        for _ in 0..3 {
+            let name = format!("a.{ext}");
+            doc = crate::io::open_bytes(&name, &crate::io::save_bytes(&name, &doc).unwrap()).unwrap();
+        }
+        let t = Session::new(doc);
+        // (ODF keeps a description without its trailing line break.)
+        assert_eq!(diagrams(&t)[0].0.trim_end(), src.trim_end(), "{ext}: the whole source");
+        assert!(t.doc.media.is_empty(), "{ext}: no stand-in pictures pile up: {:?}", t.doc.media.keys().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn reading_a_diagrams_source_changes_nothing() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    run(&mut s, "insert.diagram", json!({"source": "graph TD\nA-->B"}));
+    run(&mut s, "caret.docEnd", json!({}));
+    let (sel, steps) = (s.sel.clone(), s.undo_depth());
+    run(&mut s, "diagram.source", json!({"index": 0}));
+    run(&mut s, "diagram.list", json!({}));
+    assert_eq!((s.sel.clone(), s.undo_depth()), (sel, steps));
+}
