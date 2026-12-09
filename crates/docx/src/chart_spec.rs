@@ -788,7 +788,7 @@ mod tests {
     }
 
     /// A workbook with `cells` (`s<i>`: shared string i; else a number, or nothing when empty).
-    pub(crate) fn test_workbook(cells: &[(&str, &str)], shared: &[&str]) -> Vec<u8> {
+    fn test_workbook(cells: &[(&str, &str)], shared: &[&str]) -> Vec<u8> {
         let ns = r#"xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main""#;
         let rel = |id: &str, ty: &str, target: &str| {
             format!(r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{ty}" Target="{target}"/>"#)
@@ -810,7 +810,7 @@ mod tests {
             ("_rels/.rels".to_string(), rels(rel("rId1", "officeDocument", "xl/workbook.xml")).into_bytes()),
             (
                 "xl/workbook.xml".to_string(),
-                format!(r#"<x:workbook xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><x:sheets><x:sheet name="Data" sheetId="1" r:id="rId7"/></x:sheets></x:workbook>"#).into_bytes(),
+                br#"<x:workbook xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><x:sheets><x:sheet name="Data" sheetId="1" r:id="rId7"/></x:sheets></x:workbook>"#.to_vec(),
             ),
             ("xl/_rels/workbook.xml.rels".to_string(), rels(rel("rId7", "worksheet", "worksheets/sheet1.xml") + &rel("rId8", "sharedStrings", "sharedStrings.xml")).into_bytes()),
             ("xl/worksheets/sheet1.xml".to_string(), sheet.into_bytes()),
