@@ -10,8 +10,9 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
+use wordcraft_doc::Document;
 use wordcraft_doc::StoryRef;
-use wordcraft_doc::graphic::{Graphic, GraphicKind};
+use wordcraft_doc::graphic::Graphic;
 use wordcraft_doc::mermaid::{self, MAX_SOURCE, MermaidSpec};
 use wordcraft_doc::para::{Float, InlineObject};
 
@@ -118,12 +119,87 @@ fn list(s: &mut Session, _: &Value) -> CmdResult {
     ))
 }
 
-/// The graphic for `source`, at the size it was laid out for, whatever the source holds: an
-/// error or an unsupported kind is drawn as a box saying so. For sources read from files.
-pub fn diagram_graphic(source: &str) -> Graphic {
-    let spec = MermaidSpec::new(source);
-    let d = mermaid::items(&spec.source);
-    Graphic { kind: GraphicKind::Diagram, items: d.items, w: d.w, h: d.h, source: None, chart: None, smart_art: None, mermaid: Some(Arc::new(spec)) }
+fn diagram_graphic(source: &str) -> Graphic {
+    mermaid::graphic(source)
+}
+
+fn is_diagram(o: &InlineObject) -> bool {
+    matches!(o, InlineObject::Graphic { graphic, .. } if graphic.mermaid.is_some())
+}
+
+/// Pixels per point of a diagram's picture.
+const PICTURE_SCALE: f32 = 2.0;
+
+/// A picture of `graphic` shown `w` × `h` points, as PNG.
+fn render(graphic: &Arc<Graphic>, w: f32, h: f32) -> Option<Vec<u8>> {
+    use wordcraft_doc::para::{Anchor, Wrap};
+    let (w, h) = (w.clamp(4.0, 2000.0), h.clamp(4.0, 2000.0));
+    let mut d = Document::new();
+    let sec = &mut d.last_section;
+    (sec.page_w, sec.page_h) = (w, h);
+    (sec.margin_top, sec.margin_bottom, sec.margin_left, sec.margin_right) = (0.0, 0.0, 0.0, 0.0);
+    (sec.header, sec.footer, sec.gutter) = (0.0, 0.0, 0.0);
+    // In front of the text at the page's corner, so the paragraph it is anchored in moves nothing.
+    let float = Float { wrap: Wrap::InFrontOfText, h_rel: Anchor::Page, v_rel: Anchor::Page, ..Float::default() };
+    let obj = InlineObject::Graphic { w, h, alt: String::new(), float, graphic: graphic.clone() };
+    d.ensure_nonempty();
+    let at = wordcraft_doc::Pos { story: StoryRef::Body, path: wordcraft_doc::Path(vec![0]), off: 0 };
+    d.insert_object(&at, obj, &Default::default()).ok()?;
+    let l = wordcraft_layout::layout(&d, &mut wordcraft_layout::LayoutCache::new(), &Default::default());
+    let page = l.pages.first()?;
+    let png = wordcraft_render::render_page(&d, page, PICTURE_SCALE, &Default::default()).to_png();
+    (!png.is_empty()).then_some(png)
+}
+
+/// `doc` with each diagram as a picture of it whose description holds its source, for a format
+/// that has no diagrams (Word, ODF, RTF, HTML…): Word and other programs show the picture, and a
+/// Word or ODF file opened again in WordCraft has the diagram again ([`restore`]). Formats that
+/// keep no picture description (RTF) keep only the picture. `None` when there is no diagram.
+pub(crate) fn as_pictures(doc: &Document) -> Option<Document> {
+    let mut out = doc.clone();
+    let mut media: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut n = 0usize;
+    out.objects_mut(&is_diagram, &mut |o| {
+        let InlineObject::Graphic { w, h, alt, float, graphic } = o else { return };
+        let Some(spec) = graphic.mermaid.clone() else { return };
+        let Some(png) = render(graphic, *w, *h) else { return };
+        let key = loop {
+            n += 1;
+            let key = format!("diagram{n}.png");
+            if !doc.media.contains_key(&key) {
+                break key;
+            }
+        };
+        let description = mermaid::picture_description(&spec.source, alt);
+        *o = InlineObject::Image {
+            media: key.clone(),
+            w: *w,
+            h: *h,
+            alt: description,
+            float: float.clone(),
+            crop: [0.0; 4],
+            fx: Default::default(),
+            ole: None,
+        };
+        media.push((key, png));
+    });
+    if media.is_empty() {
+        return None;
+    }
+    for (key, png) in media {
+        out.media.insert(key, Arc::new(png));
+    }
+    Some(out)
+}
+
+/// Pictures that stand for diagrams (see [`as_pictures`]) made diagrams again.
+pub(crate) fn restore(doc: &mut Document) {
+    let stands = |o: &InlineObject| matches!(o, InlineObject::Image { alt, .. } if alt.starts_with(mermaid::PICTURE_MARK));
+    doc.objects_mut(&stands, &mut |o| {
+        let InlineObject::Image { w, h, alt, float, .. } = o else { return };
+        let Some((source, alt)) = mermaid::from_picture_description(alt) else { return };
+        *o = InlineObject::Graphic { w: *w, h: *h, alt, float: float.clone(), graphic: Arc::new(diagram_graphic(&source)) };
+    });
 }
 
 /// `source` checked: a diagram WordCraft can't read is refused with its line.

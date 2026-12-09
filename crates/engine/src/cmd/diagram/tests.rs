@@ -162,3 +162,42 @@ fn an_agent_can_list_read_and_change_diagrams_by_index() {
     assert!(s.run("diagram.source", &json!({"index": 5})).is_err());
     assert!(s.run("diagram.source", &json!({"index": -1})).is_err());
 }
+
+#[test]
+fn saved_as_word_a_diagram_is_a_picture_with_its_source_and_opens_as_a_diagram_again() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    run(&mut s, "insert.diagram", json!({"source": "flowchart LR\nA[Save] --> B[Open]"}));
+    // (RTF keeps the picture but not its description: there it stays a picture.)
+    for ext in ["docx", "odt"] {
+        let name = format!("a.{ext}");
+        let bytes = crate::io::save_bytes(&name, &s.doc).unwrap();
+        let back = crate::io::open_bytes(&name, &bytes).unwrap();
+        let t = Session::new(back);
+        let d = diagrams(&t);
+        assert_eq!(d.len(), 1, "{ext}: a diagram again");
+        assert_eq!(d[0].0, "flowchart LR\nA[Save] --> B[Open]", "{ext}");
+        assert!((d[0].1 - diagrams(&s)[0].1).abs() < 1.0, "{ext}: the same size");
+    }
+    // In the Word file itself, a picture Word shows.
+    let doc = wordcraft_docx::read(&crate::io::save_bytes("a.docx", &s.doc).unwrap()).unwrap();
+    let pics: Vec<_> = doc
+        .body
+        .iter()
+        .filter_map(|b| b.as_para())
+        .flat_map(|p| p.objects.iter())
+        .filter_map(|o| if let InlineObject::Image { media, alt, .. } = o { Some((media.clone(), alt.clone())) } else { None })
+        .collect();
+    assert_eq!(pics.len(), 1);
+    assert!(pics[0].1.starts_with(wordcraft_doc::mermaid::PICTURE_MARK));
+    let png = doc.media.get(&pics[0].0).unwrap();
+    assert!(png.starts_with(b"\x89PNG"), "a PNG picture");
+    // PDF draws it as it is.
+    assert!(crate::io::save_bytes("a.pdf", &s.doc).unwrap().starts_with(b"%PDF"));
+}
+
+#[test]
+fn a_diagrams_alternative_text_survives_the_round_trip() {
+    let d = wordcraft_doc::mermaid::picture_description("graph TD\nA-->B", "Steps\nof the plan");
+    assert_eq!(wordcraft_doc::mermaid::from_picture_description(&d), Some(("graph TD\nA-->B".into(), "Steps of the plan".into())));
+    assert_eq!(wordcraft_doc::mermaid::from_picture_description("A picture of a cat"), None);
+}

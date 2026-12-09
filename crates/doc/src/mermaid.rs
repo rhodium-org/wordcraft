@@ -59,6 +59,48 @@ impl MermaidSpec {
     }
 }
 
+/// The graphic for `source`, at the size it was laid out for, whatever the source holds: an
+/// error or an unsupported kind is drawn as a box saying so.
+pub fn graphic(source: &str) -> crate::graphic::Graphic {
+    let spec = MermaidSpec::new(source);
+    let d = items(&spec.source);
+    crate::graphic::Graphic {
+        kind: crate::graphic::GraphicKind::Diagram,
+        items: d.items,
+        w: d.w,
+        h: d.h,
+        source: None,
+        chart: None,
+        smart_art: None,
+        mermaid: Some(std::sync::Arc::new(spec)),
+    }
+}
+
+/// What begins the description of a picture that stands for a diagram in a file that has no
+/// diagrams: the rest is its source (and, on a line of its own, its alternative text). It is a
+/// Mermaid comment, so the whole description is Mermaid source too.
+pub const PICTURE_MARK: &str = "%% wordcraft:mermaid";
+const ALT_MARK: &str = "%% alt: ";
+
+/// The description of a picture standing for a diagram with `source` and `alt` text.
+pub fn picture_description(source: &str, alt: &str) -> String {
+    let alt: String = alt.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if alt.trim().is_empty() { format!("{PICTURE_MARK}\n{source}") } else { format!("{PICTURE_MARK}\n{ALT_MARK}{}\n{source}", alt.trim()) }
+}
+
+/// The source and alternative text a picture's description holds, if it stands for a diagram.
+pub fn from_picture_description(description: &str) -> Option<(String, String)> {
+    let rest = description.replace("\r\n", "\n");
+    let rest = rest.strip_prefix(PICTURE_MARK)?.strip_prefix('\n')?;
+    match rest.strip_prefix(ALT_MARK) {
+        Some(more) => {
+            let (alt, source) = more.split_once('\n').unwrap_or((more, ""));
+            Some((source.to_string(), alt.to_string()))
+        }
+        None => Some((rest.to_string(), String::new())),
+    }
+}
+
 /// Why a line of a supported diagram couldn't be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {

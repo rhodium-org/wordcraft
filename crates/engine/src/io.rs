@@ -162,6 +162,8 @@ fn open_encrypted_odt(bytes: &[u8], password: Option<&str>, page: &wordcraft_doc
 /// [`crate::cmd::references::refresh_date_fields`]).
 fn opened(doc: &mut Document) {
     doc.ensure_nonempty();
+    // Pictures that stand for diagrams, in a file saved by WordCraft, are diagrams again.
+    crate::cmd::diagram::restore(doc);
     crate::cmd::references::refresh_date_fields(doc);
 }
 
