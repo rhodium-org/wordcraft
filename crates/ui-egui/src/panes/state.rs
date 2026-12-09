@@ -38,8 +38,10 @@ pub(crate) fn lenient_order<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Ve
 pub fn open(app: &WordApp) -> Vec<Pane> {
     let v = &app.session.view;
     let smart_art = v.smart_art_pane && wordcraft_engine::cmd::smart_art::selected_smart_art(&app.session).is_some();
+    let diagram = v.diagram_pane && wordcraft_engine::cmd::diagram::selected_diagram(&app.session).is_some();
     let mut open = [
         (Pane::SmartArtText, smart_art),
+        (Pane::DiagramSource, diagram),
         (Pane::Navigation, v.nav_pane),
         (Pane::Clipboard, v.clipboard_pane),
         (Pane::Styles, v.styles_pane),

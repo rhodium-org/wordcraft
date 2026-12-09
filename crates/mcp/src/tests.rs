@@ -452,3 +452,22 @@ fn invalid_utf8_does_not_change_arguments_or_stop_later_requests() {
     assert_eq!(replies[1]["result"]["isError"], false);
     assert_eq!(tool(&mut s, "get_text", json!({}))["text"], "good", "malformed text must never reach the backend");
 }
+
+#[test]
+fn an_agent_draws_a_diagram_and_changes_it() {
+    let mut s = Server::new(Box::new(Headless::default()));
+    tool(&mut s, "new_document", json!({}));
+    let out = tool(&mut s, "insert_diagram", json!({"source": "flowchart LR\nA[Plan] --> B[Build] --> C[Ship]"}));
+    assert_eq!(out["type"], "flowchart");
+    let all = tool(&mut s, "diagram_source", json!({}));
+    assert_eq!(all[0]["source"], "flowchart LR\nA[Plan] --> B[Build] --> C[Ship]");
+    tool(&mut s, "set_diagram_source", json!({"index": 0, "source": "sequenceDiagram\nAgent->>Writer: Draft"}));
+    let one = tool(&mut s, "diagram_source", json!({"index": 0}));
+    assert_eq!(one["type"], "sequence");
+    // A line that can't be read says which.
+    let r = call(&mut s, 12, "tools/call", json!({"name": "set_diagram_source", "arguments": {"index": 0, "source": "graph TD\nA -->"}}));
+    assert_eq!(r["result"]["isError"], true);
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("line 2"), "{r}");
+    let r = call(&mut s, 13, "tools/call", json!({"name": "render_page", "arguments": {"page": 1}}));
+    assert_eq!(r["result"]["content"][0]["type"], "image");
+}

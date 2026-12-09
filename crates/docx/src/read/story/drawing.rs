@@ -240,7 +240,9 @@ impl Reader<'_> {
             GraphicKind::Diagram => self.diagram_part(gd, rels),
             GraphicKind::Ink => None,
         };
-        let Some(path) = part else { return Arc::new(Graphic { kind, items: Vec::new(), w, h, source, chart: None, smart_art: None }) };
+        let Some(path) = part else {
+            return Arc::new(Graphic { kind, items: Vec::new(), w, h, source, chart: None, smart_art: None, mermaid: None });
+        };
         let key = (kind, path, w.to_bits(), h.to_bits());
         if let Some(g) = self.graphics.get(&key) {
             return g.clone();
@@ -258,7 +260,7 @@ impl Reader<'_> {
             _ => None,
         };
         let source = if chart.is_some() || smart_art.is_some() { None } else { source };
-        let g = Arc::new(Graphic { kind, items, w, h, source, chart, smart_art });
+        let g = Arc::new(Graphic { kind, items, w, h, source, chart, smart_art, mermaid: None });
         self.graphics.insert(key, g.clone());
         g
     }

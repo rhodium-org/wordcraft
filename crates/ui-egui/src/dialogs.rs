@@ -904,6 +904,7 @@ impl Dialog {
 
 pub mod dialogs_chart;
 pub mod dialogs_controls;
+pub mod dialogs_diagram;
 pub mod dialogs_insert;
 pub mod dialogs_keyboard;
 pub mod dialogs_layout;

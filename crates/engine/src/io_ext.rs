@@ -53,6 +53,10 @@ fn draw_charts(doc: &mut Document) {
 
 /// Save to a format other than plain text / JSON.
 pub fn save(ext: &str, doc: &Document, opts: &crate::io::ExportOptions) -> Option<Result<Vec<u8>, String>> {
+    // A format that has no diagrams gets a picture of each, its source kept with it; PDF and
+    // page pictures draw them as they are.
+    let pictured = if matches!(ext, "pdf" | "png") { None } else { crate::cmd::diagram::as_pictures(doc) };
+    let doc = pictured.as_ref().unwrap_or(doc);
     // .docx/.docm/.dotx/.dotm: the extension picks the package flavour Word expects.
     if let Some(flavor) = wordcraft_docx::Flavor::from_ext(ext) {
         return Some(wordcraft_docx::write_as(doc, flavor).map_err(|e| e.to_string()));

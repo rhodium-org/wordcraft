@@ -369,6 +369,11 @@ pub fn pointer(app: &mut WordApp, ui: &Ui, resp: &egui::Response, pages: &[Rect]
     let hit = front.is_some();
     let grabbed = front.or_else(|| pressed.then(|| behind_drag_at(app, layout, pages, scale, at)).flatten());
     let Some((object, grab)) = grabbed else { return false };
+    // Double-click a diagram (selected by the first click) to edit its source.
+    if resp.double_clicked() && wordcraft_engine::cmd::diagram::selected_diagram(&app.session).is_some() {
+        let _ = app.run("diagram.sourcePane", json!({"value": true}));
+        return true;
+    }
     // Double-click a SmartArt graphic (selected by the first click) to edit its text.
     if resp.double_clicked() && wordcraft_engine::cmd::smart_art::selected_smart_art(&app.session).is_some() {
         let _ = app.run("smartArt.textPane", json!({"value": true}));
