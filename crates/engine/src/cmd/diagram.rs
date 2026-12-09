@@ -30,7 +30,7 @@ const MAX_H: f32 = 648.0;
 /// What `source` is, for the params docs and errors.
 macro_rules! source_doc {
     () => {
-        "string (Mermaid: `flowchart`/`graph` or `sequenceDiagram`; another kind is kept and shown as unsupported)"
+        "string (Mermaid: `flowchart`/`graph`, `sequenceDiagram`, `stateDiagram`, `classDiagram` or `mindmap`; another kind is kept and shown as unsupported)"
     };
 }
 const SOURCE: &str = source_doc!();
@@ -43,7 +43,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{} → [{index, source, type, error: {line, message} | null}] (the body's diagrams, in reading order)"#)
             .pure(),
         CommandSpec::new("diagram.source", "Diagram Source", "Diagram › Source", source)
-            .params(r#"{"index"?: n (the body's n-th diagram, 0 first; default: the selected one)} → {source, type: "flowchart"|"sequence"|"unsupported", error: {line, message} | null}"#)
+            .params(r#"{"index"?: n (the body's n-th diagram, 0 first; default: the selected one)} → {source, type: "flowchart"|"sequence"|"state"|"class"|"mindmap"|"unsupported", error: {line, message} | null}"#)
             .pure(),
         CommandSpec::new("diagram.setSource", "Change Diagram Source", "Diagram › Source", set_source)
             .params(concat!(r#"{"source": "#, source_doc!(), r#", "index"?: n (the body's n-th diagram, 0 first; default: the selected one)} → {width, height, type} (refused with the line that can't be read; the diagram stays as it was)"#)),
@@ -266,6 +266,9 @@ fn kind_of(source: &str) -> &'static str {
     match mermaid::parse(source) {
         Ok(mermaid::Diagram::Flow(_)) => "flowchart",
         Ok(mermaid::Diagram::Sequence(_)) => "sequence",
+        Ok(mermaid::Diagram::State(_)) => "state",
+        Ok(mermaid::Diagram::Class(_)) => "class",
+        Ok(mermaid::Diagram::Mindmap(_)) => "mindmap",
         Ok(mermaid::Diagram::Unsupported(_)) | Err(_) => "unsupported",
     }
 }

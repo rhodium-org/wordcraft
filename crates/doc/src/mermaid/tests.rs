@@ -221,3 +221,162 @@ fn many_long_links_stay_bounded() {
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     well_placed(&d);
 }
+
+fn state_of(src: &str) -> Flow {
+    match parse(src) {
+        Ok(Diagram::State(f)) => f,
+        other => panic!("not a state diagram: {other:?}"),
+    }
+}
+
+fn class_of(src: &str) -> Flow {
+    match parse(src) {
+        Ok(Diagram::Class(f)) => f,
+        other => panic!("not a class diagram: {other:?}"),
+    }
+}
+
+fn texts_of(d: &DiagramDrawing) -> Vec<String> {
+    d.items.iter().filter_map(|i| if let GraphicItem::Text { text, .. } = i { Some(text.clone()) } else { None }).collect()
+}
+
+#[test]
+fn a_state_diagram_reads_states_transitions_and_composites() {
+    let f = state_of(
+        "stateDiagram-v2\n  direction LR\n  [*] --> Still\n  Still --> Moving : push\n  Moving --> Still\n  Moving --> Crash\n  Crash --> [*]\n  state \"Being checked\" as Check\n  Moving --> Check\n  state pick <<choice>>\n  Check --> pick\n  state Active {\n    [*] --> Idle\n    Idle --> Busy\n  }\n  pick --> Active\n  note right of Crash : ouch\n  note left of Still\n    a long note\n  end note\n  state fork1 <<fork>>",
+    );
+    assert_eq!(f.direction, Direction::Right);
+    let shape = |id: &str| f.nodes.iter().find(|n| n.id == id).map(|n| (n.label.clone(), n.shape));
+    assert_eq!(shape("Still"), Some(("Still".into(), NodeShape::Round)));
+    assert_eq!(shape("Check"), Some(("Being checked".into(), NodeShape::Round)));
+    assert_eq!(shape("pick").map(|s| s.1), Some(NodeShape::Diamond));
+    assert_eq!(shape("fork1").map(|s| s.1), Some(NodeShape::Bar));
+    assert_eq!(f.nodes.iter().filter(|n| n.shape == NodeShape::Start).count(), 2, "one start at the top and one in Active");
+    assert_eq!(f.nodes.iter().filter(|n| n.shape == NodeShape::End).count(), 1);
+    assert!(shape("Active").is_none(), "a composite is its box, not a state");
+    assert_eq!(f.subgraphs.len(), 1);
+    assert_eq!(f.subgraphs[0].title, "Active");
+    assert_eq!(f.subgraphs[0].nodes.len(), 3);
+    assert_eq!(edge(&f, "Still", "Moving").label, "push");
+    // A transition to the composite goes to its first state.
+    let first = f.nodes.iter().position(|n| n.id == "[*]startActive").unwrap();
+    assert!(f.edges.iter().any(|e| f.nodes[e.from].id == "pick" && e.to == first));
+}
+
+#[test]
+fn a_class_diagram_reads_classes_members_and_relations() {
+    let f = class_of(
+        "classDiagram\n  class Animal {\n    <<abstract>>\n    +String name\n    +int age\n    +speak() void\n  }\n  Animal <|-- Duck\n  Animal <|-- Fish : is a\n  Pond \"1\" *-- \"many\" Duck : holds\n  Car o-- Wheel\n  Duck --> Pond\n  Duck ..> Food\n  Duck ..|> Swimmer\n  class Swimmer\n  <<interface>> Swimmer\n  Duck : +swim()\n  Duck : +String beak\n  class Box~T~\n  namespace Water {\n    class Lake\n  }\n  Shop<|--Bakery",
+    );
+    let node = |id: &str| f.nodes.iter().find(|n| n.id == id).unwrap_or_else(|| panic!("no class {id}"));
+    assert_eq!(node("Animal").label, "«abstract»\nAnimal");
+    assert_eq!(node("Animal").compartments, vec!["+String name\n+int age".to_string(), "+speak() void".to_string()]);
+    assert_eq!(node("Duck").compartments, vec!["+String beak".to_string(), "+swim()".to_string()]);
+    assert_eq!(node("Swimmer").label, "«interface»\nSwimmer");
+    assert_eq!(node("Box").label, "Box<T>");
+    let e = edge(&f, "Animal", "Duck");
+    assert_eq!((e.tail, e.stroke, e.head), (Head::Triangle, Stroke::Solid, Head::None));
+    assert_eq!(edge(&f, "Animal", "Fish").label, "is a");
+    let holds = edge(&f, "Pond", "Duck");
+    assert_eq!((holds.tail, holds.tail_label.as_str(), holds.head_label.as_str(), holds.label.as_str()), (Head::Diamond, "1", "many", "holds"));
+    assert_eq!(edge(&f, "Car", "Wheel").tail, Head::OpenDiamond);
+    assert_eq!(edge(&f, "Duck", "Pond").head, Head::Arrow);
+    assert_eq!((edge(&f, "Duck", "Food").stroke, edge(&f, "Duck", "Food").head), (Stroke::Dotted, Head::Arrow));
+    assert_eq!(edge(&f, "Duck", "Swimmer").head, Head::Triangle);
+    assert_eq!(edge(&f, "Shop", "Bakery").tail, Head::Triangle, "written without spaces");
+    assert_eq!(f.subgraphs[0].title, "Water");
+}
+
+#[test]
+fn a_mindmap_reads_its_tree_and_outlines() {
+    let Ok(Diagram::Mindmap(m)) = parse(
+        "mindmap\n  root((Plans))\n    Work\n      id1[Write]\n      Ship\n    Home\n      ::icon(fa fa-home)\n      ))Fix roof((\n      )Garden(\n      {{Cook}}\n      (Rest)",
+    ) else {
+        panic!("not a mindmap")
+    };
+    let labels: Vec<(&str, super::mindmap::MindShape, usize)> = m.nodes.iter().map(|n| (n.label.as_str(), n.shape, n.depth)).collect();
+    use super::mindmap::MindShape::*;
+    assert_eq!(
+        labels,
+        vec![
+            ("Plans", Circle, 0),
+            ("Work", Plain, 1),
+            ("Write", Square, 2),
+            ("Ship", Plain, 2),
+            ("Home", Plain, 1),
+            ("Fix roof", Bang, 2),
+            ("Garden", Cloud, 2),
+            ("Cook", Hexagon, 2),
+            ("Rest", Round, 2)
+        ]
+    );
+    assert_eq!(m.nodes[0].children, vec![1, 4]);
+    assert_eq!(m.nodes[4].children, vec![5, 6, 7, 8]);
+}
+
+#[test]
+fn lines_that_cant_be_read_name_their_line() {
+    for (src, line) in [
+        ("stateDiagram\nA --> B\nstate X {\nA", 4),
+        ("stateDiagram\n}", 2),
+        ("stateDiagram\nstate X <<weird>>", 2),
+        ("stateDiagram\nA B --> C", 2),
+        ("classDiagram\nA <|-|> B", 2),
+        ("classDiagram\nclass A {\n+x", 3),
+        ("classDiagram\nnamespace N", 2),
+        ("mindmap\n  a\n  b", 3),
+    ] {
+        match parse(src) {
+            Err(e) => assert_eq!(e.line, line, "{src:?}: {e}"),
+            Ok(d) => panic!("{src:?} read as {d:?}"),
+        }
+    }
+}
+
+#[test]
+fn state_class_and_mindmap_diagrams_are_laid_out_inside_their_frame() {
+    for src in [
+        "stateDiagram\n[*] --> A\nA --> B : go\nB --> A\nB --> [*]\nstate C {\n[*] --> D\n}\nA --> C\nstate f <<fork>>\nA --> f\nf --> B",
+        "stateDiagram-v2\ndirection LR\n[*] --> A\nstate j <<join>>\nA --> j\nj --> [*]",
+        "classDiagram\nclass A {\n+x int\n+f() void\n}\nA <|-- B\nA \"1\" *-- \"0..*\" C : has\nC o-- D\nB ..|> E",
+        "mindmap\nroot\n  a\n    a1\n    a2\n  b\n  c\n    c1\n      c11\n  d",
+        "mindmap\n  only",
+        "mindmap",
+    ] {
+        let d = items(src);
+        assert!(d.error.is_none(), "{src}: {:?}", d.error);
+        well_placed(&d);
+    }
+    let class = items("classDiagram\nclass Account {\n+balance\n+deposit()\n}");
+    assert!(texts_of(&class).iter().any(|t| t == "+deposit()"));
+    let mind = items("mindmap\nroot((Centre))\n  Left one\n  Right one");
+    assert!(texts_of(&mind).contains(&"Centre".to_string()));
+    assert!(items("mindmap").items.len() > 0, "an empty mindmap says so");
+}
+
+#[test]
+fn hostile_state_class_and_mindmap_sources_never_panic() {
+    let deep = format!("mindmap\n{}", (0..60).map(|i| format!("{}n{i}", " ".repeat(i + 1))).collect::<Vec<_>>().join("\n"));
+    assert!(parse(&deep).is_err(), "too deep");
+    let many = format!("classDiagram\n{}", (0..600).map(|i| format!("class C{i}")).collect::<Vec<_>>().join("\n"));
+    assert!(parse(&many).is_err(), "too many classes");
+    let nested = format!("stateDiagram\n{}", "state S {\n".repeat(40));
+    assert!(parse(&nested).is_err());
+    for junk in [
+        "stateDiagram\n-->",
+        "stateDiagram\n[*] --> [*]",
+        "stateDiagram\nA : \u{0}",
+        "stateDiagram\nnote over x",
+        "classDiagram\n<<>>",
+        "classDiagram\nA \"1 --> B",
+        "classDiagram\nA : ",
+        "classDiagram\nclass A[\"x\"]:::y",
+        "classDiagram\n\"\" -- \"\"",
+        "classDiagram\nclass A { }",
+        "mindmap\n\troot\n\t\t))((\n\t\t((\n\t\t[",
+        "mindmap\nÄ🦀\n  ü",
+    ] {
+        let _ = parse(junk);
+        well_placed(&items(junk));
+    }
+}

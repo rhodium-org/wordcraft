@@ -1,15 +1,21 @@
-//! Diagrams written as Mermaid source (Insert › Diagram): flowcharts and sequence diagrams.
+//! Diagrams written as Mermaid source (Insert › Diagram): flowcharts, sequence diagrams, state
+//! diagrams, class diagrams and mindmaps.
 //!
 //! A diagram object ([`crate::graphic::Graphic`] with `mermaid` set) keeps its source next to the
 //! items it is drawn with, as SmartArt keeps its model. WordCraft reads the source with its own
 //! parser ([`parse`]) and lays it out with its own algorithms ([`items`]): a layered layout for
-//! flowcharts, columns and rows for sequence diagrams. The items are the shapes, lines and text
+//! flowcharts, state and class diagrams, columns and rows for sequence diagrams, and a tree
+//! either side of its root for mindmaps. The items are the shapes, lines and text
 //! every graphic is drawn with, so the screen, PDF and print show the same.
 //!
 //! Supported: `flowchart` / `graph` (directions TD, TB, BT, LR, RL; node shapes; solid, dotted
 //! and thick links with or without arrowheads and labels; chains and `&`; subgraphs) and
 //! `sequenceDiagram` (participants and actors with aliases; messages; notes; `loop`, `alt`,
-//! `else`, `opt`, `par`, `and`, `critical`, `break`, `rect` boxes; `autonumber`). Styling lines
+//! `else`, `opt`, `par`, `and`, `critical`, `break`, `rect` boxes; `autonumber`),
+//! `stateDiagram` (states, `[*]` start and end, transitions with labels, descriptions, choice,
+//! fork and join, composite states; see `state`), `classDiagram` (classes with attributes,
+//! operations and annotations, UML relations with multiplicities and labels, namespaces; see
+//! `class`) and `mindmap` (an indented tree with node outlines; see `mindmap`). Styling lines
 //! (`classDef`, `class`, `style`, `linkStyle`, `click`) are kept in the source and not drawn.
 //! Another diagram type is kept as written and drawn as a box saying it isn't supported; a
 //! line that can't be read is a [`ParseError`] naming the line.
@@ -21,8 +27,11 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+mod class;
 mod layout;
+mod mindmap;
 mod sequence;
+mod state;
 #[cfg(test)]
 mod tests;
 
@@ -122,7 +131,12 @@ impl std::fmt::Display for ParseError {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Diagram {
     Flow(Flow),
+    /// `stateDiagram`: states and transitions, laid out as a flowchart.
+    State(Flow),
+    /// `classDiagram`: classes and relations, laid out as a flowchart.
+    Class(Flow),
     Sequence(sequence::Sequence),
+    Mindmap(mindmap::Mindmap),
     /// Another kind of Mermaid diagram (its first word), or no diagram at all (empty).
     Unsupported(String),
 }
@@ -177,6 +191,14 @@ pub enum NodeShape {
     Hexagon,
     /// `[/text/]`, `[\text\]` and the trapezoids
     Slanted,
+    /// A state diagram's start (`[*]` before a transition): a filled dot.
+    Start,
+    /// A state diagram's end (`[*]` after a transition): a ringed dot.
+    End,
+    /// A state diagram's fork or join: a bar.
+    Bar,
+    /// A class: its name, then its compartments (attributes, operations).
+    Class,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -184,6 +206,14 @@ pub struct Node {
     pub id: String,
     pub label: String,
     pub shape: NodeShape,
+    /// A class's compartments under its name, one line per member: attributes, then operations.
+    pub compartments: Vec<String>,
+}
+
+impl Node {
+    pub(crate) fn new(id: &str, label: String, shape: NodeShape) -> Node {
+        Node { id: id.to_string(), label, shape, compartments: Vec::new() }
+    }
 }
 
 /// How a link is drawn.
@@ -203,6 +233,12 @@ pub enum Head {
     Arrow,
     Cross,
     Circle,
+    /// A hollow triangle: inheritance and realisation (`<|--`, `..|>`).
+    Triangle,
+    /// A filled diamond: composition (`*--`).
+    Diamond,
+    /// A hollow diamond: aggregation (`o--`).
+    OpenDiamond,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +250,9 @@ pub struct Edge {
     pub head: Head,
     /// An arrowhead at the start too (`<-->`).
     pub tail: Head,
+    /// Text at the start and the end (a class diagram's multiplicities: `"1" --> "*"`).
+    pub tail_label: String,
+    pub head_label: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -293,6 +332,10 @@ pub fn parse(src: &str) -> Result<Diagram, ParseError> {
             flow(direction, lines).map(Diagram::Flow)
         }
         "sequenceDiagram" => sequence::parse(lines).map(Diagram::Sequence),
+        "stateDiagram" | "stateDiagram-v2" => state::parse(lines).map(Diagram::State),
+        "classDiagram" | "classDiagram-v2" => class::parse(lines).map(Diagram::Class),
+        // Read from the lines as written: their indentation is the tree.
+        "mindmap" => mindmap::parse(&spec.source, no).map(Diagram::Mindmap),
         other => Ok(Diagram::Unsupported(clip(other))),
     }
 }
@@ -416,7 +459,16 @@ fn chain(f: &mut Flow, index: &mut HashMap<String, usize>, open: &[usize], line:
                     if f.edges.len() >= MAX_EDGES {
                         return Err(format!("a flowchart has at most {MAX_EDGES} links"));
                     }
-                    f.edges.push(Edge { from: a, to: b, label: link.label.clone(), stroke: link.stroke, head: link.head, tail: link.tail });
+                    f.edges.push(Edge {
+                        from: a,
+                        to: b,
+                        label: link.label.clone(),
+                        stroke: link.stroke,
+                        head: link.head,
+                        tail: link.tail,
+                        tail_label: String::new(),
+                        head_label: String::new(),
+                    });
                 }
             }
         }
@@ -489,7 +541,7 @@ fn node<'a>(f: &mut Flow, index: &mut HashMap<String, usize>, s: &'a str) -> Res
                 return Err(format!("a flowchart has at most {MAX_NODES} nodes"));
             }
             index.insert(id.clone(), f.nodes.len());
-            f.nodes.push(Node { id: id.clone(), label: label(&id), shape: NodeShape::Rect });
+            f.nodes.push(Node::new(&id, label(&id), NodeShape::Rect));
             f.nodes.len() - 1
         }
     };

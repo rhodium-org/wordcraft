@@ -96,7 +96,7 @@ pub fn tool_definitions() -> Value {
         tool(
             "insert_diagram",
             "Insert diagram",
-            "Insert a diagram drawn from Mermaid source at the caret: `flowchart`/`graph` (TD, LR…; node shapes, labelled links, subgraphs) or `sequenceDiagram` (participants, messages, notes, loop/alt/opt boxes). WordCraft lays it out and draws it itself; it stays editable as source (diagram_source, set_diagram_source). Source that can't be read is refused with its line number; another kind of Mermaid diagram is kept and shown as unsupported.",
+            "Insert a diagram drawn from Mermaid source at the caret: `flowchart`/`graph` (TD, LR…; node shapes, labelled links, subgraphs), `sequenceDiagram` (participants, messages, notes, loop/alt/opt boxes), `stateDiagram` (states, [*] start and end, transitions, choice, fork/join, composite states), `classDiagram` (classes with members and annotations, inheritance, composition, aggregation and other relations with multiplicities, namespaces) or `mindmap` (an indented tree; node outlines). WordCraft lays it out and draws it itself; it stays editable as source (diagram_source, set_diagram_source). Source that can't be read is refused with its line number; another kind of Mermaid diagram is kept and shown as unsupported.",
             with_doc(obj(
                 json!({"source": s("Mermaid source"), "width": n("Width, points (default: as drawn, at most the text width)")}),
                 &["source"]
