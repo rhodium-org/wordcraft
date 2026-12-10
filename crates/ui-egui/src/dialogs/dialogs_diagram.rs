@@ -31,7 +31,10 @@ pub fn source_pane(app: &mut WordApp, ui: &mut Ui) {
         // Another diagram, or this one changed from elsewhere (Undo, someone else's edit).
         draft = Draft { shown: here, text: spec.source.clone(), typing: false };
     }
-    ui.label(egui::RichText::new(tl!("Mermaid: a flowchart or a sequence diagram. The page shows it as you type.")).color(t.text_dim));
+    ui.label(
+        egui::RichText::new(tl!("Mermaid: a flowchart, sequence, state or class diagram, or a mindmap. The page shows it as you type."))
+            .color(t.text_dim),
+    );
     ui.add_space(4.0);
     let height = (ui.available_height() - 60.0).max(120.0);
     let r = egui::ScrollArea::vertical()
@@ -67,8 +70,10 @@ pub fn source_pane(app: &mut WordApp, ui: &mut Ui) {
         }
         None if matches!(mermaid::parse(&draft.text), Ok(mermaid::Diagram::Unsupported(_))) => {
             ui.label(
-                egui::RichText::new(tl!("This kind of diagram is kept but not drawn: WordCraft draws flowcharts and sequence diagrams."))
-                    .color(t.text_dim),
+                egui::RichText::new(tl!(
+                    "This kind of diagram is kept but not drawn: WordCraft draws flowcharts, sequence, state and class diagrams, and mindmaps."
+                ))
+                .color(t.text_dim),
             );
         }
         None => {}

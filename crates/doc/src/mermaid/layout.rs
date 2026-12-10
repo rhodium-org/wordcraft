@@ -8,7 +8,7 @@
 //! Text is placed before it is shaped, at an estimated width per character, as charts do.
 
 use super::sequence::{Arrow, Event, Sequence, Side};
-use super::{Diagram, Direction, Flow, Head, NodeShape, ParseError, Stroke, parse};
+use super::{Diagram, Direction, Flow, Head, Node, NodeShape, ParseError, Stroke, parse};
 use crate::graphic::{GraphicItem, PathSeg, TextAlign};
 use crate::para::ShapeKind;
 use crate::props::Rgb;
@@ -28,6 +28,9 @@ const LAYER_GAP: f32 = 44.0;
 const MARGIN: f32 = 8.0;
 /// Arrowhead length.
 const HEAD: f32 = 7.0;
+/// A hollow triangle's and a diamond's length (UML relation ends).
+const TRIANGLE: f32 = 11.0;
+const DIAMOND: f32 = 14.0;
 /// Most points long links pass through, all together: past it a link is drawn straight.
 const MAX_POINTS: usize = 4_000;
 /// Most dashes in one dashed line: a longer line has longer dashes.
@@ -56,14 +59,19 @@ pub struct DiagramDrawing {
 /// `source` drawn: the diagram, or a box saying why it can't be.
 pub fn items(source: &str) -> DiagramDrawing {
     match parse(source) {
-        Ok(Diagram::Flow(f)) => flow(&f),
+        Ok(Diagram::Flow(f) | Diagram::State(f) | Diagram::Class(f)) => flow(&f),
         Ok(Diagram::Sequence(s)) => sequence(&s),
+        Ok(Diagram::Mindmap(m)) => mindmap(&m),
         Ok(Diagram::Unsupported(kind)) if kind.is_empty() => {
             message_box(&["Empty diagram", "Write Mermaid source, e.g. `flowchart TD` and `A --> B`."], None)
         }
-        Ok(Diagram::Unsupported(kind)) => {
-            message_box(&[&format!("`{kind}` diagrams are not supported"), "Supported: flowchart (graph) and sequenceDiagram."], None)
-        }
+        Ok(Diagram::Unsupported(kind)) => message_box(
+            &[
+                &format!("`{kind}` diagrams are not supported"),
+                "Supported: flowchart (graph), sequenceDiagram, stateDiagram, classDiagram and mindmap.",
+            ],
+            None,
+        ),
         Err(e) => {
             let text = e.to_string();
             message_box(&["This diagram has an error", &text], Some(e))
@@ -132,11 +140,12 @@ fn message_box(lines: &[&str], error: Option<ParseError>) -> DiagramDrawing {
     DiagramDrawing { items, w, h, error }
 }
 
-/// A node's size by its label and outline.
-fn node_size(label: &str, shape: NodeShape) -> (f32, f32) {
-    let (_, tw, th) = measure(label);
+/// A node's size by its label and outline; a fork or join bar lies across the flow.
+fn node_size(node: &Node, horizontal: bool) -> (f32, f32) {
+    let (_, tw, th) = measure(&node.label);
     let (w, h) = (tw + 2.0 * PAD + 8.0, th + 2.0 * PAD);
-    let (w, h) = match shape {
+    let (w, h) = match node.shape {
+        NodeShape::Diamond if node.label.is_empty() => (28.0, 28.0),
         NodeShape::Diamond => (w * 1.5 + 8.0, h * 1.6),
         NodeShape::Circle => {
             let d = w.max(h) + 4.0;
@@ -147,8 +156,25 @@ fn node_size(label: &str, shape: NodeShape) -> (f32, f32) {
         NodeShape::Stadium => (w + h * 0.5, h),
         NodeShape::Subroutine => (w + 16.0, h),
         NodeShape::Rect | NodeShape::Round => (w, h),
+        NodeShape::Start => return (14.0, 14.0),
+        NodeShape::End => return (18.0, 18.0),
+        NodeShape::Bar => return if horizontal { (7.0, 64.0) } else { (64.0, 7.0) },
+        NodeShape::Class => return class_size(node),
     };
     (w.max(48.0), h.max(32.0))
+}
+
+/// The height of a class compartment holding `text`.
+fn compartment_h(text: &str) -> f32 {
+    if text.is_empty() { PAD } else { measure(text).2 + PAD }
+}
+
+/// A class's box: its name, then each compartment under a line.
+fn class_size(node: &Node) -> (f32, f32) {
+    let (_, nw, nh) = measure(&node.label);
+    let widest = node.compartments.iter().map(|c| measure(c).1).fold(nw, f32::max);
+    let h = nh + PAD + node.compartments.iter().map(|c| compartment_h(c)).sum::<f32>();
+    ((widest + 2.0 * PAD + 8.0).max(80.0), h.max(32.0))
 }
 
 /// One vertex of the layered graph: a node, or a point a long link passes through.
@@ -278,7 +304,7 @@ impl Layered {
             .iter()
             .enumerate()
             .map(|(i, node)| {
-                let (w, h) = node_size(&node.label, node.shape);
+                let (w, h) = node_size(node, horizontal);
                 let (across, along) = if horizontal { (h, w) } else { (w, h) };
                 Vertex { node: Some(i), across, along, layer: at(i), x: 0.0 }
             })
@@ -484,9 +510,12 @@ fn flow(f: &Flow) -> DiagramDrawing {
     let frame = Frame::new(&g, f.direction, gap);
     let mut items = Vec::new();
     let (mut w, mut h) = frame.extent();
+    let (mut min_x, mut min_y) = (MARGIN, MARGIN);
     for rect in draw_groups(&mut items, f, &g, &frame) {
         w = w.max(rect[0] + rect[2] + MARGIN);
         h = h.max(rect[1] + rect[3] + MARGIN);
+        min_x = min_x.min(rect[0]);
+        min_y = min_y.min(rect[1]);
     }
     // Links, then nodes over their ends.
     for (e, chain) in f.edges.iter().zip(&g.chains) {
@@ -494,11 +523,27 @@ fn flow(f: &Flow) -> DiagramDrawing {
     }
     for v in &g.verts {
         let Some(node) = v.node.and_then(|i| f.nodes.get(i)) else { continue };
-        let r = frame.rect(v);
-        draw_node(&mut items, r, node.shape);
-        text(&mut items, r, &node.label, false);
+        draw_flow_node(&mut items, frame.rect(v), node);
     }
-    DiagramDrawing { items, w: w.max(1.0), h: h.max(1.0), error: None }
+    // A box around nodes at the edge, or a link's label, reaches past the margin: everything
+    // moves in, and the drawing is as large as what it holds.
+    for it in &items {
+        if let GraphicItem::Shape { rect, .. } | GraphicItem::Text { rect, .. } = it
+            && rect.iter().all(|v| v.is_finite())
+        {
+            min_x = min_x.min(rect[0]);
+            min_y = min_y.min(rect[1]);
+            w = w.max(rect[0] + rect[2] + MARGIN);
+            h = h.max(rect[1] + rect[3] + MARGIN);
+        }
+    }
+    let (dx, dy) = ((MARGIN - min_x).max(0.0), (MARGIN - min_y).max(0.0));
+    if dx > 0.0 || dy > 0.0 {
+        for it in &mut items {
+            shift_item(it, dx, dy);
+        }
+    }
+    DiagramDrawing { items, w: (w + dx).max(1.0), h: (h + dy).max(1.0), error: None }
 }
 
 /// Subgraphs behind, outer first: a box around their nodes, its title at the top. Returns the
@@ -546,6 +591,18 @@ fn draw_edge(items: &mut Vec<GraphicItem>, e: &super::Edge, chain: &[usize], g: 
         }
     }
     draw_link(items, &pts, e.stroke, e.head, e.tail);
+    // Multiplicities beside each end.
+    let n = pts.len();
+    for (text_at, end, next) in [(&e.tail_label, pts.first(), pts.get(1)), (&e.head_label, pts.last(), n.checked_sub(2).and_then(|i| pts.get(i)))] {
+        if let (false, Some(&end), Some(&next)) = (text_at.is_empty(), end, next) {
+            let along = toward(end, next, 16.0);
+            let (dx, dy) = (next.0 - end.0, next.1 - end.1);
+            let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+            let (_, lw, lh) = measure(text_at);
+            let c = (along.0 - dy / len * (lw / 2.0 + 6.0), along.1 + dx / len * (lh / 2.0 + 4.0));
+            text(items, [c.0 - lw / 2.0, c.1 - lh / 2.0, lw, lh], text_at, false);
+        }
+    }
     if e.label.is_empty() || pts.len() < 2 {
         return;
     }
@@ -561,6 +618,51 @@ fn draw_edge(items: &mut Vec<GraphicItem>, e: &super::Edge, chain: &[usize], g: 
 /// The white patch under a link's label.
 fn out_rect(out: &mut Vec<GraphicItem>, rect: [f32; 4]) {
     out.push(GraphicItem::Shape { rect, kind: ShapeKind::Rectangle, fill: Some(WHITE), stroke: None, stroke_width: 0.0 });
+}
+
+/// A node of a flowchart, state or class diagram, with its text.
+fn draw_flow_node(out: &mut Vec<GraphicItem>, r: [f32; 4], node: &Node) {
+    let [x, y, w, h] = r;
+    match node.shape {
+        NodeShape::Start => shape(out, r, ShapeKind::Ellipse, Some(TEXT), TEXT, 1.0),
+        NodeShape::End => {
+            shape(out, r, ShapeKind::Ellipse, Some(WHITE), TEXT, 1.2);
+            shape(out, [x + 4.0, y + 4.0, w - 8.0, h - 8.0], ShapeKind::Ellipse, Some(TEXT), TEXT, 1.0);
+        }
+        NodeShape::Bar => shape(out, r, ShapeKind::Rectangle, Some(TEXT), TEXT, 1.0),
+        NodeShape::Class => {
+            shape(out, r, ShapeKind::Rectangle, Some(NODE_FILL), NODE_LINE, 1.0);
+            let nh = measure(&node.label).2 + PAD;
+            text(out, [x, y, w, nh], &node.label, true);
+            let mut top = y + nh;
+            for c in &node.compartments {
+                path(out, vec![PathSeg::Move(x, top), PathSeg::Line(x + w, top)], None, Some(NODE_LINE), 1.0);
+                let ch = compartment_h(c);
+                text_left(out, [x + PAD, top + PAD / 2.0, w - 2.0 * PAD, ch - PAD], c);
+                top += ch;
+            }
+        }
+        _ => {
+            draw_node(out, r, node.shape);
+            text(out, r, &node.label, false);
+        }
+    }
+}
+
+/// `label` as lines from the top left of `rect`.
+fn text_left(out: &mut Vec<GraphicItem>, rect: [f32; 4], label: &str) {
+    let line_h = SIZE * LINE;
+    for (i, line) in label.split('\n').enumerate().filter(|(_, l)| !l.is_empty()) {
+        out.push(GraphicItem::Text {
+            rect: [rect[0], rect[1] + i as f32 * line_h, rect[2], line_h],
+            text: line.to_string(),
+            size: SIZE,
+            color: TEXT,
+            bold: false,
+            align: TextAlign::Left,
+            font: None,
+        });
+    }
 }
 
 fn draw_node(out: &mut Vec<GraphicItem>, r: [f32; 4], s: NodeShape) {
@@ -624,6 +726,8 @@ fn draw_node(out: &mut Vec<GraphicItem>, r: [f32; 4], s: NodeShape) {
         ),
         NodeShape::Slanted => path(out, polygon(&[(x + 12.0, y), (x + w, y), (x + w - 12.0, y + h), (x, y + h)]), fill, Some(NODE_LINE), 1.0),
         NodeShape::Flag => path(out, polygon(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x + 12.0, y + h / 2.0)]), fill, Some(NODE_LINE), 1.0),
+        // Drawn by `draw_flow_node`.
+        NodeShape::Start | NodeShape::End | NodeShape::Bar | NodeShape::Class => shape(out, r, ShapeKind::Rectangle, fill, NODE_LINE, 1.0),
     }
 }
 
@@ -636,17 +740,15 @@ fn draw_link(out: &mut Vec<GraphicItem>, pts: &[(f32, f32)], stroke: Stroke, hea
     // Shortened under a head, so the line doesn't poke through its point.
     let mut line: Vec<(f32, f32)> = pts.to_vec();
     let n = line.len();
-    if head == Head::Arrow
-        && let (Some(&a), Some(&b)) = (line.get(n - 2), line.get(n - 1))
+    if let (Some(cut), Some(&a), Some(&b)) = (under(head), line.get(n - 2), line.get(n - 1))
         && let Some(p) = line.last_mut()
     {
-        *p = toward(b, a, HEAD * 0.8);
+        *p = toward(b, a, cut);
     }
-    if tail == Head::Arrow
-        && let (Some(&a), Some(&b)) = (line.get(1), line.first())
+    if let (Some(cut), Some(&a), Some(&b)) = (under(tail), line.get(1), line.first())
         && let Some(p) = line.first_mut()
     {
-        *p = toward(b, a, HEAD * 0.8);
+        *p = toward(b, a, cut);
     }
     if stroke == Stroke::Dotted {
         path(out, dashes(&line, 3.0, 3.0), None, Some(LINK), width);
@@ -662,6 +764,16 @@ fn draw_link(out: &mut Vec<GraphicItem>, pts: &[(f32, f32)], stroke: Stroke, hea
     }
     if let (Some(&a), Some(&b)) = (pts.get(1), pts.first()) {
         end_mark(out, a, b, tail, width);
+    }
+}
+
+/// How much of a line a head covers, where the line stops short of its point.
+fn under(head: Head) -> Option<f32> {
+    match head {
+        Head::Arrow => Some(HEAD * 0.8),
+        Head::Triangle => Some(TRIANGLE),
+        Head::Diamond | Head::OpenDiamond => Some(DIAMOND),
+        Head::None | Head::Cross | Head::Circle => None,
     }
 }
 
@@ -699,6 +811,30 @@ fn end_mark(out: &mut Vec<GraphicItem>, a: (f32, f32), b: (f32, f32), head: Head
         Head::Circle => {
             let c = (b.0 - ux * 4.0, b.1 - uy * 4.0);
             shape(out, [c.0 - 4.0, c.1 - 4.0, 8.0, 8.0], ShapeKind::Ellipse, Some(WHITE), LINK, width);
+        }
+        Head::Triangle => {
+            let base = (b.0 - ux * TRIANGLE, b.1 - uy * TRIANGLE);
+            let half = TRIANGLE * 0.55;
+            path(
+                out,
+                polygon(&[b, (base.0 + px * half, base.1 + py * half), (base.0 - px * half, base.1 - py * half)]),
+                Some(WHITE),
+                Some(LINK),
+                width,
+            );
+        }
+        Head::Diamond | Head::OpenDiamond => {
+            let mid = (b.0 - ux * DIAMOND / 2.0, b.1 - uy * DIAMOND / 2.0);
+            let back = (b.0 - ux * DIAMOND, b.1 - uy * DIAMOND);
+            let half = DIAMOND * 0.32;
+            let fill = if head == Head::Diamond { LINK } else { WHITE };
+            path(
+                out,
+                polygon(&[b, (mid.0 + px * half, mid.1 + py * half), back, (mid.0 - px * half, mid.1 - py * half)]),
+                Some(fill),
+                Some(LINK),
+                width,
+            );
         }
     }
 }
@@ -998,28 +1134,229 @@ fn sequence(s: &Sequence) -> DiagramDrawing {
     let shift = (MARGIN - min_x).max(0.0);
     if shift > 0.0 && shift.is_finite() {
         for it in &mut items {
-            shift_item(it, shift);
+            shift_item(it, shift, 0.0);
         }
     }
     let shift = if shift.is_finite() { shift } else { 0.0 };
     DiagramDrawing { items, w: right + MARGIN + shift, h, error: None }
 }
 
-fn shift_item(it: &mut GraphicItem, dx: f32) {
+fn shift_item(it: &mut GraphicItem, dx: f32, dy: f32) {
     match it {
-        GraphicItem::Shape { rect, .. } | GraphicItem::Text { rect, .. } | GraphicItem::Image { rect, .. } => rect[0] += dx,
+        GraphicItem::Shape { rect, .. } | GraphicItem::Text { rect, .. } | GraphicItem::Image { rect, .. } => {
+            rect[0] += dx;
+            rect[1] += dy;
+        }
         GraphicItem::Path { segs, .. } => {
             for s in segs {
                 match s {
-                    PathSeg::Move(x, _) | PathSeg::Line(x, _) => *x += dx,
-                    PathSeg::Cubic(a, _, b, _, c, _) => {
+                    PathSeg::Move(x, y) | PathSeg::Line(x, y) => {
+                        *x += dx;
+                        *y += dy;
+                    }
+                    PathSeg::Cubic(a, b, c, d, e, f) => {
                         *a += dx;
-                        *b += dx;
+                        *b += dy;
                         *c += dx;
+                        *d += dy;
+                        *e += dx;
+                        *f += dy;
                     }
                     PathSeg::Close => {}
                 }
             }
         }
+    }
+}
+
+/// Each top branch's fill and line: light tints, one per branch in turn.
+const BRANCHES: [(Rgb, Rgb); 6] = [
+    (Rgb(0xE0, 0xEE, 0xFF), Rgb(0x2F, 0x6F, 0xC4)),
+    (Rgb(0xE3, 0xF6, 0xE8), Rgb(0x2E, 0x8B, 0x57)),
+    (Rgb(0xFF, 0xF1, 0xD6), Rgb(0xC0, 0x7A, 0x12)),
+    (Rgb(0xF6, 0xE6, 0xFA), Rgb(0x8E, 0x44, 0xAD)),
+    (Rgb(0xFD, 0xE6, 0xE4), Rgb(0xC0, 0x39, 0x2B)),
+    (Rgb(0xE2, 0xF5, 0xF5), Rgb(0x16, 0x8A, 0x8A)),
+];
+const ROOT_FILL: Rgb = Rgb(0x3B, 0x5B, 0xA5);
+/// Space between a node and its children's column, and between siblings.
+const MIND_GAP_X: f32 = 36.0;
+const MIND_GAP_Y: f32 = 10.0;
+
+/// A mindmap node's size.
+fn mind_size(n: &super::mindmap::MindNode) -> (f32, f32) {
+    use super::mindmap::MindShape;
+    let (_, tw, th) = measure(&n.label);
+    let (w, h) = (tw + 2.0 * PAD + 4.0, th + PAD);
+    match n.shape {
+        MindShape::Circle => {
+            let d = w.max(h) + 6.0;
+            (d, d)
+        }
+        MindShape::Bang | MindShape::Cloud => (w + 24.0, h + 16.0),
+        MindShape::Hexagon => (w + 20.0, h + 4.0),
+        MindShape::Plain | MindShape::Square | MindShape::Round => (w.max(30.0), h.max(22.0)),
+    }
+}
+
+/// A mindmap: the root in the middle, the first half of its branches to its right and the rest
+/// to its left, each subtree a column per level with its children stacked beside it.
+fn mindmap(m: &super::mindmap::Mindmap) -> DiagramDrawing {
+    let Some(root) = m.nodes.first() else {
+        return message_box(&["Empty mindmap", "Write the root on the line after `mindmap`, and its branches indented under it."], None);
+    };
+    let n = m.nodes.len();
+    let sizes: Vec<(f32, f32)> = m.nodes.iter().map(mind_size).collect();
+    let size = |i: usize| sizes.get(i).copied().unwrap_or((30.0, 22.0));
+    let child = |i: usize| m.nodes.get(i).map(|x| x.children.as_slice()).unwrap_or(&[]);
+    // How tall each subtree is, children before parents (a child's index is above its parent's).
+    let mut tall = vec![0.0f32; n];
+    for i in (0..n).rev() {
+        let kids: f32 =
+            child(i).iter().map(|c| tall.get(*c).copied().unwrap_or(0.0)).sum::<f32>() + MIND_GAP_Y * child(i).len().saturating_sub(1) as f32;
+        if let Some(t) = tall.get_mut(i) {
+            *t = size(i).1.max(kids);
+        }
+    }
+    let height = |i: usize| tall.get(i).copied().unwrap_or(0.0);
+    // Top branches: the first half right (+1), the rest left (-1).
+    let top = &root.children;
+    let right = top.len().div_ceil(2);
+    // Each column's width, per side and level.
+    let mut cols: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
+    let mut side_of = vec![0usize; n];
+    let mut branch_of = vec![0usize; n];
+    let mut stack: Vec<(usize, usize, usize)> = top.iter().enumerate().map(|(k, &c)| (c, usize::from(k >= right), k)).collect();
+    while let Some((i, side, branch)) = stack.pop() {
+        if let (Some(s), Some(b)) = (side_of.get_mut(i), branch_of.get_mut(i)) {
+            *s = side;
+            *b = branch;
+        }
+        let depth = m.nodes.get(i).map_or(1, |x| x.depth).max(1);
+        if let Some(col) = cols.get_mut(side) {
+            if col.len() < depth {
+                col.resize(depth, 0.0);
+            }
+            if let Some(w) = col.get_mut(depth - 1) {
+                *w = w.max(size(i).0);
+            }
+        }
+        stack.extend(child(i).iter().map(|&c| (c, side, branch)));
+    }
+    // Centres, the root at (0, 0).
+    let mut centre = vec![(0.0f32, 0.0f32); n];
+    let x_at = |side: usize, depth: usize| -> f32 {
+        let col = cols.get(side).map(Vec::as_slice).unwrap_or(&[]);
+        let before: f32 = col.iter().take(depth.saturating_sub(1)).map(|w| w + MIND_GAP_X).sum();
+        let own = col.get(depth.saturating_sub(1)).copied().unwrap_or(0.0);
+        let x = size(0).0 / 2.0 + MIND_GAP_X + before + own / 2.0;
+        if side == 0 { x } else { -x }
+    };
+    for (side, branches) in [(0usize, top.get(..right).unwrap_or(&[])), (1, top.get(right..).unwrap_or(&[]))] {
+        let total: f32 = branches.iter().map(|b| height(*b)).sum::<f32>() + MIND_GAP_Y * branches.len().saturating_sub(1) as f32;
+        // Each subtree in a band from `y`; its node in the band's middle, its children stacked.
+        let mut todo: Vec<(usize, f32)> = Vec::new();
+        let mut y = -total / 2.0;
+        for &b in branches {
+            todo.push((b, y));
+            y += height(b) + MIND_GAP_Y;
+        }
+        while let Some((i, band)) = todo.pop() {
+            let depth = m.nodes.get(i).map_or(1, |x| x.depth);
+            if let Some(c) = centre.get_mut(i) {
+                *c = (x_at(side, depth), band + height(i) / 2.0);
+            }
+            let kids = child(i);
+            let kids_h: f32 = kids.iter().map(|c| height(*c)).sum::<f32>() + MIND_GAP_Y * kids.len().saturating_sub(1) as f32;
+            let mut y = band + (height(i) - kids_h) / 2.0;
+            for &c in kids {
+                todo.push((c, y));
+                y += height(c) + MIND_GAP_Y;
+            }
+        }
+    }
+    // To the page: everything right of and below the margin.
+    let rect = |i: usize| {
+        let ((cx, cy), (w, h)) = (centre.get(i).copied().unwrap_or((0.0, 0.0)), size(i));
+        [cx - w / 2.0, cy - h / 2.0, w, h]
+    };
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for i in 0..n {
+        let r = rect(i);
+        min_x = min_x.min(r[0]);
+        min_y = min_y.min(r[1]);
+        max_x = max_x.max(r[0] + r[2]);
+        max_y = max_y.max(r[1] + r[3]);
+    }
+    let (dx, dy) = (MARGIN - min_x, MARGIN - min_y);
+    let at = |i: usize| {
+        let r = rect(i);
+        [r[0] + dx, r[1] + dy, r[2], r[3]]
+    };
+    let mut items = Vec::new();
+    // Branches behind: a curve from each node's side to its child's.
+    for i in 0..n {
+        let p = at(i);
+        for &c in child(i) {
+            let q = at(c);
+            let right = side_of.get(c).copied().unwrap_or(0) == 0;
+            let (x1, y1) = (if right { p[0] + p[2] } else { p[0] }, p[1] + p[3] / 2.0);
+            let (x2, y2) = (if right { q[0] } else { q[0] + q[2] }, q[1] + q[3] / 2.0);
+            let (x1, x2) = if i == 0 { ((p[0] + p[2] / 2.0), x2) } else { (x1, x2) };
+            let mx = (x1 + x2) / 2.0;
+            let line = BRANCHES.get(branch_of.get(c).copied().unwrap_or(0) % BRANCHES.len()).map_or(LINK, |b| b.1);
+            path(&mut items, vec![PathSeg::Move(x1, y1), PathSeg::Cubic(mx, y1, mx, y2, x2, y2)], None, Some(line), if i == 0 { 2.0 } else { 1.4 });
+        }
+    }
+    for (i, node) in m.nodes.iter().enumerate() {
+        let r = at(i);
+        let (fill, line) = if i == 0 {
+            (ROOT_FILL, ROOT_FILL)
+        } else {
+            BRANCHES.get(branch_of.get(i).copied().unwrap_or(0) % BRANCHES.len()).copied().unwrap_or((NODE_FILL, NODE_LINE))
+        };
+        draw_mind_node(&mut items, r, node, fill, line, i == 0);
+    }
+    let (w, h) = (max_x - min_x + 2.0 * MARGIN, max_y - min_y + 2.0 * MARGIN);
+    DiagramDrawing { items, w: if w.is_finite() { w.max(1.0) } else { 1.0 }, h: if h.is_finite() { h.max(1.0) } else { 1.0 }, error: None }
+}
+
+fn draw_mind_node(out: &mut Vec<GraphicItem>, r: [f32; 4], node: &super::mindmap::MindNode, fill: Rgb, line: Rgb, root: bool) {
+    use super::mindmap::MindShape;
+    let [x, y, w, h] = r;
+    match node.shape {
+        MindShape::Plain if !root => {
+            // Text on a line, as a branch's own words.
+            path(out, vec![PathSeg::Move(x, y + h), PathSeg::Line(x + w, y + h)], None, Some(line), 1.4);
+        }
+        MindShape::Plain | MindShape::Round => shape(out, r, ShapeKind::RoundedRectangle, Some(fill), line, 1.0),
+        MindShape::Square => shape(out, r, ShapeKind::Rectangle, Some(fill), line, 1.0),
+        MindShape::Circle | MindShape::Cloud => shape(out, r, ShapeKind::Ellipse, Some(fill), line, 1.0),
+        MindShape::Bang => shape(out, r, ShapeKind::Star, Some(fill), line, 1.0),
+        MindShape::Hexagon => path(
+            out,
+            polygon(&[(x + 10.0, y), (x + w - 10.0, y), (x + w, y + h / 2.0), (x + w - 10.0, y + h), (x + 10.0, y + h), (x, y + h / 2.0)]),
+            Some(fill),
+            Some(line),
+            1.0,
+        ),
+    }
+    if root {
+        // White on the root's dark fill.
+        let (lines, _, th) = measure(&node.label);
+        let top = y + (h - th) / 2.0;
+        for (k, l) in lines.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+            out.push(GraphicItem::Text {
+                rect: [x, top + k as f32 * SIZE * LINE, w, SIZE * LINE],
+                text: l.clone(),
+                size: SIZE,
+                color: WHITE,
+                bold: true,
+                align: TextAlign::Center,
+                font: None,
+            });
+        }
+    } else {
+        text(out, r, &node.label, false);
     }
 }
