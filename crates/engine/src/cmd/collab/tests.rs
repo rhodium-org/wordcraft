@@ -1035,3 +1035,77 @@ fn two_who_each_give_a_shape_a_drawing_id_at_once_both_keep_theirs_glued() {
         assert_ne!(glue[0].0, glue[1].0, "and the two shapes have ids of their own");
     }
 }
+
+/// The front end says where this person is as soon as the caret moves ([`super::own_caret`],
+/// the web app's `wordcraft:caret`), the same way `collab.pull` says it, and takes nothing that
+/// leaves with the pull.
+#[test]
+fn the_own_caret_is_said_as_the_pull_says_it_and_takes_nothing_from_it() {
+    let alone = Session::new(wordcraft_doc::Document::new());
+    assert_eq!(super::own_caret(&alone), None, "nothing before the first pull gives the blocks their ids");
+
+    let (mut a, _b) = pair(&["Alpha", "Beta"]);
+    let order = ids(&mut a);
+    caret(&mut a, 1, 2);
+    assert_eq!(super::own_caret(&a), Some(json!({"caret": {"id": order[1], "off": 2}, "anchor": null})));
+
+    // A selection: its other end too, as the pull says it.
+    select(&mut a, (0, 1), (1, 3));
+    let said = super::own_caret(&a).unwrap();
+    assert_eq!(said, json!({"caret": {"id": order[1], "off": 3}, "anchor": {"id": order[0], "off": 1}}));
+    let out = run(&mut a, "collab.pull", json!({}));
+    assert_eq!(json!({"caret": out["caret"], "anchor": out["anchor"]}), said);
+
+    // Typing makes the paragraph a new block with no id yet: the caret still has its place, and
+    // the next pull says the same place and carries the change, once.
+    caret(&mut a, 1, 4);
+    run(&mut a, "text.insert", json!({"text": "!"}));
+    let said = super::own_caret(&a).unwrap();
+    assert_eq!(said["caret"], json!({"id": order[1], "off": 5}));
+    assert_eq!(super::own_caret(&a).unwrap(), said, "asked again, the same");
+    let out = run(&mut a, "collab.pull", json!({}));
+    assert_eq!(json!({"caret": out["caret"], "anchor": out["anchor"]}), said);
+    assert_eq!(
+        out["ops"].as_array().map(|o| o.iter().map(|o| (o["op"].clone(), o["id"].clone())).collect::<Vec<_>>()),
+        Some(vec![(json!("set"), json!(order[1]))])
+    );
+    assert_eq!(run(&mut a, "collab.pull", json!({}))["ops"], json!([]), "nothing goes twice");
+
+    // A new paragraph the others have not been sent: nothing is said, since their side could
+    // not find the place, and the pull says it with the paragraph. Typed in, the same.
+    run(&mut a, "text.newParagraph", json!({}));
+    assert_eq!(super::own_caret(&a), None, "a paragraph not yet sent has no place to say");
+    run(&mut a, "text.insert", json!({"text": "x"}));
+    assert_eq!(super::own_caret(&a), None);
+    let out = run(&mut a, "collab.pull", json!({}));
+    let id = out["caret"]["id"].clone();
+    assert!(!order.contains(&id.as_str().unwrap().to_string()), "a new id: {out}");
+    assert!(out["ops"].as_array().unwrap().iter().any(|o| o["op"] == "insert" && o["id"] == id), "{out}");
+    assert_eq!(super::own_caret(&a), Some(json!({"caret": out["caret"], "anchor": null})), "sent, it is said");
+}
+
+/// Where this person is, said at once, is found on the other side: in a paragraph both have,
+/// though this person has typed in it since the last pull; a new paragraph is not said early.
+#[test]
+fn the_own_caret_said_at_once_is_found_by_the_others() {
+    let (mut a, mut b) = pair(&["Alpha", "Beta"]);
+    caret(&mut a, 1, 2);
+    run(&mut a, "text.insert", json!({"text": "!"}));
+    let at = super::own_caret(&a).unwrap();
+    run(
+        &mut b,
+        "collab.setOtherCarets",
+        json!({"carets": [{"member": "a", "label": "Ana", "colour": "#123456", "block": at["caret"]["id"], "off": at["caret"]["off"]}]}),
+    );
+    assert_eq!(placed(&b), [("a".to_string(), Pos::body(1, 3))], "found before the typing has gone");
+    run(&mut a, "text.newParagraph", json!({}));
+    assert_eq!(super::own_caret(&a), None);
+    ship(&mut a, &mut b);
+    let at = super::own_caret(&a).unwrap();
+    run(
+        &mut b,
+        "collab.setOtherCarets",
+        json!({"carets": [{"member": "a", "label": "Ana", "colour": "#123456", "block": at["caret"]["id"], "off": at["caret"]["off"]}]}),
+    );
+    assert_eq!(placed(&b), [("a".to_string(), Pos::body(2, 0))], "the new paragraph, once sent");
+}

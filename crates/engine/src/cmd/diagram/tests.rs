@@ -238,6 +238,22 @@ fn reading_a_diagrams_source_changes_nothing() {
 }
 
 #[test]
+fn state_class_and_mindmap_diagrams_go_in_say_their_type_and_survive_word() {
+    for (src, kind) in [
+        ("stateDiagram-v2\n[*] --> Draft\nDraft --> Review : submit\nReview --> Draft : changes\nReview --> [*]", "state"),
+        ("classDiagram\nclass Doc {\n+title\n+save()\n}\nDoc <|-- Letter\nDoc \"1\" *-- \"*\" Page", "class"),
+        ("mindmap\n  root((Launch))\n    Plan\n      Dates\n    People", "mindmap"),
+    ] {
+        let mut s = Session::new(wordcraft_doc::Document::new());
+        let out = run(&mut s, "insert.diagram", json!({"source": src}));
+        assert_eq!(out["type"], kind);
+        assert_eq!(run(&mut s, "diagram.source", json!({"index": 0}))["type"], kind);
+        let doc = crate::io::open_bytes("a.docx", &crate::io::save_bytes("a.docx", &s.doc).unwrap()).unwrap();
+        assert_eq!(diagrams(&Session::new(doc))[0].0, src, "{kind}: editable again from Word");
+    }
+}
+
+#[test]
 fn an_architecture_diagram_draws_an_installed_packs_icons_and_keeps_them() {
     let mut s = Session::new(wordcraft_doc::Document::new());
     let svg = r##"<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#123456"/></svg>"##;

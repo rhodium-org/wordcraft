@@ -68,6 +68,13 @@ pub struct Services {
     /// host page that named the user hears when they change it in the app. Called every frame;
     /// the host repeats nothing it already said.
     pub on_author: Option<Box<dyn Fn(&str)>>,
+    /// Web, hosted, several writing one document (mesh-spike): told where this person is after
+    /// each pass, as `collab.pull` would say it (`{caret: {id, off} | null, anchor: {id, off} |
+    /// null}`, [`wordcraft_engine::cmd::collab::own_caret`]), once the host has made its first
+    /// pull. A host page that shows the others where this person is hears a move in the pass
+    /// that made it, not at its next pull. Called every frame; the host repeats nothing it
+    /// already said.
+    pub on_caret: Option<Box<dyn Fn(&serde_json::Value)>>,
     /// Web: hand PDF bytes to the browser's print dialog (no download or intermediate file).
     /// Desktop uses `print_native` instead. An error means nothing was opened.
     pub print: Option<Box<dyn Fn(&[u8]) -> Result<(), String>>>,

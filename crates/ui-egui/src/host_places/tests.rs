@@ -363,3 +363,25 @@ fn the_host_hears_the_users_name_and_a_change_made_in_the_app() {
     app.report_dirty();
     assert_eq!(heard.borrow().last().map(String::as_str), Some("Ana Lima Costa"));
 }
+
+/// Several writing one document (mesh-spike): the host hears where the user is in the pass that
+/// moved the caret, as `collab.pull` says it, not at its next pull; nothing before its first pull,
+/// which gives the blocks their ids.
+#[test]
+fn the_host_hears_where_the_user_is_in_the_pass_that_moved_the_caret() {
+    let heard = Rc::new(RefCell::new(Vec::<serde_json::Value>::new()));
+    let log = heard.clone();
+    let services = Services { on_caret: Some(Box::new(move |at: &serde_json::Value| log.borrow_mut().push(at.clone()))), ..Default::default() };
+    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::new()), services);
+    app.run("text.insert", json!({"text": "Alpha"})).unwrap();
+    app.report_dirty();
+    assert!(heard.borrow().is_empty(), "nothing before the host's first pull");
+    let pulled = app.run("collab.pull", json!({"site": "a"})).unwrap();
+    app.run("caret.set", json!({"pos": {"story": "body", "path": [0], "off": 2}})).unwrap();
+    app.report_dirty();
+    let id = pulled["order"][0].clone();
+    assert_eq!(heard.borrow().last(), Some(&json!({"caret": {"id": id, "off": 2}, "anchor": null})));
+    app.run("select.range", json!({"anchor": {"story": "body", "path": [0], "off": 1}, "focus": {"story": "body", "path": [0], "off": 4}})).unwrap();
+    app.report_dirty();
+    assert_eq!(heard.borrow().last(), Some(&json!({"caret": {"id": id, "off": 4}, "anchor": {"id": id, "off": 1}})));
+}

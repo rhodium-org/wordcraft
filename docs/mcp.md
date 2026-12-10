@@ -169,7 +169,7 @@ test source in File › Options › Language and on the bar's Install.
 | `list_commands` | every command (filter with `query`) — over 270 of them |
 | `execute` | run one command: `{command: "insert.table", params: {rows: 3, cols: 4}}` (an empty table; for a filled one use `insert_table`) |
 | `insert_table` | insert a filled table in one call: `{values: [["Month", "Cases"], ["January", 12]], header: true, style?}` (same as `insert.spreadsheet`) |
-| `insert_diagram` | insert a diagram drawn from Mermaid source: `{source: "flowchart LR\nA --> B", width?}`. Flowcharts, sequence diagrams and `architecture-beta` diagrams are laid out and drawn by WordCraft; another kind of diagram is kept and shown as unsupported; a line that can't be read is refused with its number |
+| `insert_diagram` | insert a diagram drawn from Mermaid source: `{source: "flowchart LR\nA --> B", width?}`. Flowcharts, sequence, state, class and `architecture-beta` diagrams, and mindmaps are laid out and drawn by WordCraft; another kind of diagram is kept and shown as unsupported; a line that can't be read is refused with its number |
 | `diagram_icons` | the icons an architecture diagram can name: an installed pack's (`{pack, query?}`), or the installed packs and WordCraft's own. Packs are installed with `diagram.installIconPack {name, path}` (a folder or .zip of SVG icons downloaded from their maker, under its terms; WordCraft ships none) and named `pack:icon` |
 | `diagram_source` / `set_diagram_source` | read every diagram's source (`index`, `source`, `type`, `error`), or one with `index`; replace the n-th diagram's source (`{index, source}`), one undo step |
 | `batch` | run several commands in order |

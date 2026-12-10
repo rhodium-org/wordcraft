@@ -32,8 +32,10 @@ pub fn source_pane(app: &mut WordApp, ui: &mut Ui) {
         draft = Draft { shown: here, text: spec.source.clone(), typing: false };
     }
     ui.label(
-        egui::RichText::new(tl!("Mermaid: a flowchart, a sequence diagram or an architecture diagram. The page shows it as you type."))
-            .color(t.text_dim),
+        egui::RichText::new(tl!(
+            "Mermaid: a flowchart, sequence, state, class or architecture diagram, or a mindmap. The page shows it as you type."
+        ))
+        .color(t.text_dim),
     );
     ui.add_space(4.0);
     // Room under the source for the error line, and for the icon packs of an architecture diagram.
@@ -73,7 +75,7 @@ pub fn source_pane(app: &mut WordApp, ui: &mut Ui) {
         None if matches!(mermaid::parse(&draft.text), Ok(mermaid::Diagram::Unsupported(_))) => {
             ui.label(
                 egui::RichText::new(tl!(
-                    "This kind of diagram is kept but not drawn: WordCraft draws flowcharts, sequence diagrams and architecture diagrams."
+                    "This kind of diagram is kept but not drawn: WordCraft draws flowcharts, sequence, state, class and architecture diagrams, and mindmaps."
                 ))
                 .color(t.text_dim),
             );
