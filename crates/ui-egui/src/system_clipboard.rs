@@ -21,15 +21,85 @@ const MAX_NAMES: usize = 6;
 /// Longest format name shown.
 const MAX_NAME_CHARS: usize = 60;
 
+/// What a paste with no clipboard access says on the web, where WordCraft's own copy may be stale.
+pub const PRESS_TO_PASTE: &str = "Press Ctrl+V (⌘V) to paste from other programs: the browser lets a page read the clipboard only then.";
+
+/// The web page's view of the clipboard. A browser lets a page read the clipboard only inside a
+/// paste event (Ctrl+V, ⌘V), and eframe's paste event carries only the text. So the host keeps
+/// that event's HTML and RTF here for the paste that follows, and notes when the page loses focus,
+/// after which another program may have copied over WordCraft's own last copy.
+#[derive(Debug, Default)]
+pub struct PageClipboard {
+    /// The last paste event's text (lines separated by `\n`), HTML and RTF.
+    held: Option<(String, Option<String>, Option<String>)>,
+    /// WordCraft's own last copy is still what the clipboard holds: nothing has copied since, as
+    /// the page has kept the focus. `false` before the first copy.
+    own_copy_current: bool,
+}
+
+/// Shared between the web host's event listeners and the app.
+pub type SharedPageClipboard = std::sync::Arc<std::sync::Mutex<PageClipboard>>;
+
+impl PageClipboard {
+    /// A paste event's formats, for the paste that follows. HTML or RTF that is empty or larger
+    /// than a paste takes is dropped.
+    pub fn hold(&mut self, text: &str, html: Option<String>, rtf: Option<String>) {
+        let fits = |t: &String| !t.trim().is_empty() && t.len() <= MAX_PASTE_BYTES;
+        self.held = Some((text.replace("\r\n", "\n"), html.filter(fits), rtf.filter(fits)));
+    }
+
+    /// The page lost the focus: another program may have copied since WordCraft's own copy.
+    pub fn left(&mut self) {
+        self.own_copy_current = false;
+    }
+
+    /// WordCraft put its own copy on the clipboard.
+    pub fn copied(&mut self) {
+        self.own_copy_current = true;
+    }
+
+    /// The held HTML and RTF, given out once and only for a paste of the same text.
+    fn take_for(&mut self, text: &str) -> (Option<String>, Option<String>) {
+        match self.held.take() {
+            Some((held, html, rtf)) if held == text.replace("\r\n", "\n") => (html, rtf),
+            _ => (None, None),
+        }
+    }
+}
+
 /// Add what the system clipboard holds to a paste command's params: its text (the ribbon and
 /// context-menu Paste send none), its HTML and RTF, and for Paste Special its picture. Params a
 /// caller already gave are kept. `Some` when the paste was done here instead (copied picture
-/// files, which reach us as their paths).
+/// files, which reach us as their paths), or refused (a web Paste that can't read the clipboard).
 pub(crate) fn fill(app: &mut WordApp, id: &str, params: &mut Value) -> Option<Result<Value, String>> {
     if !is_paste(id) {
         return None;
     }
     let o = params.as_object_mut()?;
+    if let Some(page) = app.services.page_clipboard.clone() {
+        let mut page = page.lock().unwrap_or_else(|e| e.into_inner());
+        match o.get("text").and_then(Value::as_str) {
+            // Ctrl+V: the paste event's own HTML and RTF, unless the caller gave formats.
+            Some(text) => {
+                let (html, rtf) = page.take_for(text);
+                if id != "edit.pasteText" && !["html", "rtf", "picture"].iter().any(|k| o.contains_key(*k)) {
+                    for (k, v) in [("html", html), ("rtf", rtf)] {
+                        if let Some(v) = v {
+                            o.insert(k.into(), Value::String(v));
+                        }
+                    }
+                }
+            }
+            // The ribbon or a menu: the page can't read the clipboard, and WordCraft's own copy
+            // may have been replaced by another program's since.
+            None if !page.own_copy_current => {
+                drop(page);
+                app.status(PRESS_TO_PASTE);
+                return Some(Err(PRESS_TO_PASTE.into()));
+            }
+            None => {}
+        }
+    }
     if !o.contains_key("text")
         && let Some(text) = app.services.clipboard_text.as_ref().and_then(|f| f()).filter(|t| !t.is_empty())
     {
@@ -72,6 +142,11 @@ pub(crate) fn fill(app: &mut WordApp, id: &str, params: &mut Value) -> Option<Re
 /// can set them, else the text through egui. egui sets its text at the end of the frame, which
 /// would replace the rest, so only one of them runs.
 pub(crate) fn put(app: &WordApp, ctx: &egui::Context, text: &str, html: &str, rtf: &str, mathml: &str) {
+    if (!text.is_empty() || !html.is_empty())
+        && let Some(page) = &app.services.page_clipboard
+    {
+        page.lock().unwrap_or_else(|e| e.into_inner()).copied();
+    }
     if text.is_empty() {
         // A copied picture or shape has no text, only HTML (#2276): empty the clipboard's text,
         // else Paste would find the text copied before it and paste that instead of our copy.
@@ -288,5 +363,67 @@ mod tests {
         let got_now = got.borrow().clone();
         assert_eq!(got_now.len(), 3);
         assert!(got_now[2].2.starts_with("<math") && got_now[2].2.contains("<msub>") && got_now[2].1 == "y=2x_s", "{got_now:?}");
+    }
+
+    fn web_app() -> (WordApp, SharedPageClipboard) {
+        let page = SharedPageClipboard::default();
+        (app(Services { page_clipboard: Some(page.clone()), ..Default::default() }), page)
+    }
+
+    /// Web: Ctrl+V from Word keeps its formatting. The browser's paste event carries the HTML
+    /// beside the text, and the paste that follows takes it, once and only for the same text.
+    #[test]
+    fn a_web_paste_keeps_the_paste_events_html_once_and_only_for_its_text() {
+        let (mut a, page) = web_app();
+        page.lock().unwrap().hold("plain strong\r\n", Some("<p>plain <b>strong</b></p>".into()), None);
+        a.run("edit.paste", json!({"text": "plain strong\n"})).unwrap();
+        assert!(!bold_at(&a, 0) && bold_at(&a, 7), "the HTML's bold");
+        a.run("edit.undo", json!({})).unwrap();
+        // Given out once: the same text pasted again comes without it.
+        a.run("edit.paste", json!({"text": "plain strong"})).unwrap();
+        assert!(!bold_at(&a, 7));
+        a.run("edit.undo", json!({})).unwrap();
+        // Held for other text, it is not used, and is gone.
+        page.lock().unwrap().hold("other", Some("<b>other</b>".into()), Some(r"{\rtf1 {\b other}}".into()));
+        a.run("edit.paste", json!({"text": "plain"})).unwrap();
+        assert!(!bold_at(&a, 0));
+        assert!(page.lock().unwrap().held.is_none());
+        a.run("edit.undo", json!({})).unwrap();
+        // RTF where there is no HTML; Keep Text Only takes neither.
+        page.lock().unwrap().hold("bold", None, Some(r"{\rtf1\ansi {\b bold}}".into()));
+        a.run("edit.paste", json!({"text": "bold"})).unwrap();
+        assert!(bold_at(&a, 0));
+        a.run("edit.undo", json!({})).unwrap();
+        page.lock().unwrap().hold("bold", Some("<b>bold</b>".into()), None);
+        a.run("edit.pasteText", json!({"text": "bold"})).unwrap();
+        assert!(!bold_at(&a, 0));
+        // Oversized or empty formats are not held.
+        page.lock().unwrap().hold("x", Some("x".repeat(MAX_PASTE_BYTES + 1)), Some("  ".into()));
+        assert_eq!(page.lock().unwrap().take_for("x"), (None, None));
+    }
+
+    /// Web: the ribbon's Paste can't read the clipboard. It pastes WordCraft's own copy only while
+    /// the page has kept the focus since that copy, and otherwise says to press Ctrl+V.
+    #[test]
+    fn a_web_ribbon_paste_pastes_our_copy_only_while_it_is_current() {
+        let (mut a, page) = web_app();
+        assert_eq!(a.run("edit.paste", json!({})).unwrap_err(), PRESS_TO_PASTE, "nothing copied here yet");
+        a.run("text.insert", json!({"text": "mine"})).unwrap();
+        a.run("select.all", json!({})).unwrap();
+        let r = a.run("edit.copy", json!({})).unwrap();
+        put_result(&a, &egui::Context::default(), &r);
+        a.run("select.collapse", json!({})).unwrap();
+        a.run("edit.paste", json!({})).unwrap();
+        assert_eq!(first_para(&a), "minemine");
+        // The page lost the focus: another program may have copied since.
+        page.lock().unwrap().left();
+        for id in ["edit.paste", "edit.pasteMerge", "edit.pasteSpecial"] {
+            assert_eq!(a.run(id, json!({})).unwrap_err(), PRESS_TO_PASTE, "{id}");
+        }
+        assert_eq!(first_para(&a), "minemine");
+        // Ctrl+V still pastes what the paste event carries.
+        a.run("edit.paste", json!({"text": "!"})).unwrap();
+        assert_eq!(first_para(&a).chars().filter(|c| *c == '!').count(), 1);
+        assert_eq!(first_para(&a).replace('!', ""), "minemine");
     }
 }
