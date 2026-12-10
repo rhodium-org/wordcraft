@@ -100,6 +100,11 @@ pub struct Services {
     /// pasted equation from (#1297). `true` when the text and HTML are there; otherwise the copy's
     /// text goes through egui as usual.
     pub set_clipboard_rich: Option<Box<dyn Fn(&str, &str, &str, &str) -> bool>>,
+    /// Web: the formats the browser's last paste event carried beside its text, and whether
+    /// WordCraft's own copy is still on the clipboard; see [`crate::system_clipboard::PageClipboard`].
+    /// With it, a Paste that can't read the clipboard (the ribbon, a menu) pastes WordCraft's own
+    /// copy only while it is current, and otherwise says to press Ctrl+V.
+    pub page_clipboard: Option<crate::system_clipboard::SharedPageClipboard>,
     /// Desktop: the RTF on the system clipboard, where the platform offers it (#687).
     pub clipboard_rtf: Option<Box<dyn Fn() -> Option<String>>>,
     /// Desktop: the names of the formats on the system clipboard (MIME types, Windows format

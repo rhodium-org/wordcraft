@@ -7,6 +7,7 @@ use std::rc::Rc;
 use wasm_bindgen::JsCast as _;
 use wordcraft_engine::Session;
 use wordcraft_ui_egui::async_saves::{AsyncSaves, SaveOutcome};
+use wordcraft_ui_egui::system_clipboard::SharedPageClipboard;
 use wordcraft_ui_egui::{Inbox, Services, WordApp};
 
 const DOC_EXTS: &[&str] =
@@ -80,6 +81,12 @@ pub fn start() {
                     let mut app = WordApp::new(session, services).with_control(control);
                     // Pasted pictures wait apart from dropped files: the app inserts one only when the page is the edit target (#1349).
                     app.services.pasted = Some(pasted);
+                    // A paste from Word keeps its formatting; a stale copy of our own isn't pasted.
+                    let page_clipboard = SharedPageClipboard::default();
+                    if let Err(e) = listen_for_clipboard(page_clipboard.clone()) {
+                        log::error!("pasting formatted text is unavailable: {e}");
+                    }
+                    app.services.page_clipboard = Some(page_clipboard);
                     app.autosave = false;
                     // Preferences from an earlier visit (#2132), as the desktop app reads `ui.json`.
                     let stored = stored_prefs();
@@ -249,6 +256,36 @@ fn listen_for_pasted_pictures(inbox: Inbox, ctx: egui::Context) -> Result<(), St
     document.add_event_listener_with_callback("paste", on_paste.as_ref().unchecked_ref()).map_err(|e| format!("{e:?}"))?;
     // The listener lives as long as the page.
     on_paste.forget();
+    Ok(())
+}
+
+/// Pasting from other programs: eframe's paste event carries only the text, so the HTML and RTF
+/// the browser's paste event carries beside it (Word puts both there) are held for the paste that
+/// follows, which takes them only for the same text. And the page losing the focus means another
+/// program may have copied over WordCraft's own copy, which a Paste from the ribbon, unable to read
+/// the clipboard, then no longer pastes ([`PageClipboard`](wordcraft_ui_egui::system_clipboard::PageClipboard)).
+fn listen_for_clipboard(page: SharedPageClipboard) -> Result<(), String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let document = window.document().ok_or("no document")?;
+    let held = page.clone();
+    let on_paste = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(move |e: web_sys::ClipboardEvent| {
+        let Some(data) = e.clipboard_data() else { return };
+        let text = data.get_data("text/plain").unwrap_or_default();
+        if text.is_empty() {
+            return;
+        }
+        let format = |kind: &str| data.get_data(kind).ok().filter(|t| !t.is_empty());
+        held.lock().unwrap_or_else(|e| e.into_inner()).hold(&text, format("text/html"), format("text/rtf"));
+    });
+    // Capturing, so it runs before eframe's own listener turns the event into egui's paste.
+    document.add_event_listener_with_callback_and_bool("paste", on_paste.as_ref().unchecked_ref(), true).map_err(|e| format!("{e:?}"))?;
+    on_paste.forget();
+    let on_blur = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |_: web_sys::Event| {
+        page.lock().unwrap_or_else(|e| e.into_inner()).left();
+    });
+    window.add_event_listener_with_callback("blur", on_blur.as_ref().unchecked_ref()).map_err(|e| format!("{e:?}"))?;
+    // The listeners live as long as the page.
+    on_blur.forget();
     Ok(())
 }
 
