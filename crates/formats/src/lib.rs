@@ -20,6 +20,7 @@ pub mod model;
 pub mod odt;
 pub mod rtf;
 pub mod sheet;
+pub mod svg;
 pub mod txt;
 
 use wordcraft_doc::Document;

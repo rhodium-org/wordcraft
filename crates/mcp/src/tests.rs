@@ -485,3 +485,23 @@ fn an_agent_draws_a_diagram_and_changes_it() {
     let r = call(&mut s, 13, "tools/call", json!({"name": "render_page", "arguments": {"page": 1}}));
     assert_eq!(r["result"]["content"][0]["type"], "image");
 }
+
+#[test]
+fn an_agent_draws_an_architecture_diagram_with_an_icon_pack() {
+    let mut s = Server::new(Box::new(Headless::default()));
+    tool(&mut s, "new_document", json!({}));
+    let svg = r##"<svg viewBox="0 0 4 4"><circle cx="2" cy="2" r="2" fill="#0a0b0c"/></svg>"##;
+    let out = tool(
+        &mut s,
+        "execute",
+        json!({"command": "diagram.installIconPack", "params": {"name": "mcp-test", "files": {"Arch_Thing_48.svg": svg}, "save": false}}),
+    );
+    assert_eq!(out["icons"], 1);
+    let icons = tool(&mut s, "diagram_icons", json!({}));
+    assert!(icons["packs"].as_array().unwrap().iter().any(|p| p["name"] == "mcp-test"));
+    assert!(icons["builtin"].as_array().unwrap().iter().any(|n| n == "server"));
+    assert_eq!(tool(&mut s, "diagram_icons", json!({"pack": "mcp-test"}))["icons"], json!(["thing"]));
+    let out = tool(&mut s, "insert_diagram", json!({"source": "architecture-beta\nservice a(mcp-test:thing)[A]\nservice b(server)[B]\na:R --> L:b"}));
+    assert_eq!(out["type"], "architecture");
+    tool(&mut s, "execute", json!({"command": "diagram.removeIconPack", "params": {"name": "mcp-test"}}));
+}

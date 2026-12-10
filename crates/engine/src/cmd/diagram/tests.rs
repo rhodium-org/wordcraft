@@ -381,3 +381,62 @@ fn state_class_and_mindmap_diagrams_go_in_say_their_type_and_survive_word() {
         assert_eq!(diagrams(&Session::new(doc))[0].0, src, "{kind}: editable again from Word");
     }
 }
+
+#[test]
+fn an_architecture_diagram_draws_an_installed_packs_icons_and_keeps_them() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    let svg = r##"<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#123456"/></svg>"##;
+    let out = run(&mut s, "diagram.installIconPack", json!({"name": "test-vendor", "files": {"Arch_Test-Queue_48.svg": svg}, "save": false}));
+    assert_eq!(out["icons"], 1);
+    let packs = run(&mut s, "diagram.iconPacks", json!({}));
+    assert!(packs.as_array().unwrap().iter().any(|p| p["name"] == "test-vendor"));
+    assert_eq!(run(&mut s, "diagram.icons", json!({"pack": "test-vendor"}))["icons"], json!(["test-queue"]));
+    assert!(run(&mut s, "diagram.icons", json!({"query": "data"}))["icons"].as_array().unwrap().iter().any(|n| n == "database"));
+    let src = "architecture-beta\n group g(cloud)[Cloud]\n service q(test-vendor:queue)[Queue] in g\n service db(database)[DB] in g\n q:R --> L:db";
+    let out = run(&mut s, "insert.diagram", json!({"source": src}));
+    assert_eq!(out["type"], "architecture");
+    let drawn = |s: &Session| {
+        s.doc.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter()).any(|o| match o {
+            InlineObject::Graphic { graphic, .. } => graphic
+                .items
+                .iter()
+                .any(|i| matches!(i, wordcraft_doc::graphic::GraphicItem::Path { fill: Some(wordcraft_doc::Rgb(0x12, 0x34, 0x56)), .. })),
+            _ => false,
+        })
+    };
+    assert!(drawn(&s), "the pack's icon is in the diagram");
+    // Without the pack the diagram, already drawn, keeps its icons: as another member is given it.
+    run(&mut s, "diagram.removeIconPack", json!({"name": "test-vendor"}));
+    assert!(drawn(&s));
+    assert!(s.run("diagram.icons", &json!({"pack": "test-vendor"})).is_err());
+    assert!(s.run("diagram.installIconPack", &json!({"name": "x"})).is_err());
+}
+
+#[test]
+fn an_icon_pack_installs_from_a_folder_and_from_a_zip() {
+    let dir = std::env::temp_dir().join(format!("wc-icon-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Compute/48")).unwrap();
+    let svg = r##"<svg viewBox="0 0 2 2"><rect width="2" height="2" fill="#00aa00"/></svg>"##;
+    std::fs::write(dir.join("Compute/48/Arch_Folder-Thing_48.svg"), svg).unwrap();
+    std::fs::write(dir.join("readme.txt"), "not an icon").unwrap();
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    let out = run(&mut s, "diagram.installIconPack", json!({"name": "folder-test", "path": dir.to_string_lossy(), "save": false}));
+    assert_eq!(out["icons"], 1);
+    // The same as a zip, as vendors hand them out.
+    let zip_path = dir.join("icons.zip");
+    {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        z.start_file("pack/Arch_Zip-Thing_48.svg", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(svg.as_bytes()).unwrap();
+        z.finish().unwrap();
+    }
+    let out = run(&mut s, "diagram.installIconPack", json!({"name": "zip-test", "path": zip_path.to_string_lossy(), "save": false}));
+    assert_eq!(out["icons"], 1);
+    assert_eq!(run(&mut s, "diagram.icons", json!({"pack": "zip-test"}))["icons"], json!(["zip-thing"]));
+    for name in ["folder-test", "zip-test"] {
+        run(&mut s, "diagram.removeIconPack", json!({"name": name}));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -32,11 +32,15 @@ pub fn source_pane(app: &mut WordApp, ui: &mut Ui) {
         draft = Draft { shown: here, text: spec.source.clone(), typing: false };
     }
     ui.label(
-        egui::RichText::new(tl!("Mermaid: a flowchart, sequence, state or class diagram, or a mindmap. The page shows it as you type."))
-            .color(t.text_dim),
+        egui::RichText::new(tl!(
+            "Mermaid: a flowchart, sequence, state, class or architecture diagram, or a mindmap. The page shows it as you type."
+        ))
+        .color(t.text_dim),
     );
     ui.add_space(4.0);
-    let height = (ui.available_height() - 60.0).max(120.0);
+    // Room under the source for the error line, and for the icon packs of an architecture diagram.
+    let below = if matches!(mermaid::parse(&draft.text), Ok(mermaid::Diagram::Architecture(_))) { 190.0 } else { 60.0 };
+    let height = (ui.available_height() - below).max(120.0);
     let r = egui::ScrollArea::vertical()
         .id_salt("diagram_source_scroll")
         .max_height(height)
@@ -71,12 +75,52 @@ pub fn source_pane(app: &mut WordApp, ui: &mut Ui) {
         None if matches!(mermaid::parse(&draft.text), Ok(mermaid::Diagram::Unsupported(_))) => {
             ui.label(
                 egui::RichText::new(tl!(
-                    "This kind of diagram is kept but not drawn: WordCraft draws flowcharts, sequence, state and class diagrams, and mindmaps."
+                    "This kind of diagram is kept but not drawn: WordCraft draws flowcharts, sequence, state, class and architecture diagrams, and mindmaps."
                 ))
                 .color(t.text_dim),
             );
         }
         None => {}
     }
+    if matches!(mermaid::parse(&draft.text), Ok(mermaid::Diagram::Architecture(_))) {
+        ui.add_space(6.0);
+        icon_packs(app, ui);
+    }
     ui.data_mut(|d| d.insert_temp(id, draft));
+}
+
+/// The installed icon packs, to add to and take away from. A pack is a vendor's download,
+/// installed by the person under the vendor's own terms: WordCraft ships none.
+fn icon_packs(app: &mut WordApp, ui: &mut Ui) {
+    let t = Tokens::get(ui.ctx());
+    ui.label(egui::RichText::new(tl!("Icon packs")).strong());
+    ui.label(
+        egui::RichText::new(tl!("Name an icon with its pack in front, e.g. aws:lambda. A pack is a zip of SVG icons you download from its maker."))
+            .color(t.text_dim),
+    );
+    let packs = wordcraft_engine::cmd::diagram::packs::list();
+    for p in &packs {
+        let name = p["name"].as_str().unwrap_or("").to_string();
+        ui.horizontal(|ui| {
+            ui.label(format!("{name} · {} {}", p["icons"], tl!("icons")));
+            if ui.small_button(tl!("Remove")).clicked() {
+                let _ = app.run("diagram.removeIconPack", json!({"name": name}));
+            }
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let id = egui::Id::unique("diagram_icon_pack_name");
+        let mut name: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut name).hint_text(tl!("Pack name, e.g. aws")).desired_width(110.0))
+                .accessible_name(tl!("Pack name"));
+            let ok = wordcraft_engine::cmd::diagram::packs::valid_name(&name);
+            if ui.add_enabled(ok, egui::Button::new(tl!("Add icon pack…"))).clicked() {
+                let req = crate::file_dialogs::FileDialogRequest::Open { purpose: "iconPack".into() };
+                let _ = app.ask_file(req, crate::file_dialogs::AfterPick::IconPack { name: name.clone() });
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, name));
+    }
 }

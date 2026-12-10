@@ -1,5 +1,5 @@
 //! Diagrams written as Mermaid source (Insert › Diagram): flowcharts, sequence diagrams, state
-//! diagrams, class diagrams and mindmaps.
+//! diagrams, class diagrams, mindmaps and architecture diagrams.
 //!
 //! A diagram object ([`crate::graphic::Graphic`] with `mermaid` set) keeps its source next to the
 //! items it is drawn with, as SmartArt keeps its model. WordCraft reads the source with its own
@@ -15,7 +15,9 @@
 //! `stateDiagram` (states, `[*]` start and end, transitions with labels, descriptions, choice,
 //! fork and join, composite states; see `state`), `classDiagram` (classes with attributes,
 //! operations and annotations, UML relations with multiplicities and labels, namespaces; see
-//! `class`) and `mindmap` (an indented tree with node outlines; see `mindmap`). Styling lines
+//! `class`), `mindmap` (an indented tree with node outlines; see `mindmap`) and
+//! `architecture-beta` (groups, services, junctions and links between their sides, with
+//! WordCraft's own icons or an installed icon pack's; see `architecture` and `icons`). Styling lines
 //! (`classDef`, `class`, `style`, `linkStyle`, `click`) are kept in the source and not drawn.
 //! Another diagram type is kept as written and drawn as a box saying it isn't supported; a
 //! line that can't be read is a [`ParseError`] naming the line.
@@ -27,7 +29,9 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+pub mod architecture;
 mod class;
+pub mod icons;
 mod layout;
 mod mindmap;
 mod sequence;
@@ -35,7 +39,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use layout::{DiagramDrawing, items};
+pub use layout::{DiagramDrawing, items, items_with};
 
 /// Longest source kept, bytes: it fits a picture's description with room to spare (see
 /// [`picture_description`] and `para::MAX_ALT_TEXT`), so a file keeps it whole.
@@ -74,8 +78,14 @@ impl MermaidSpec {
 /// The graphic for `source`, at the size it was laid out for, whatever the source holds: an
 /// error or an unsupported kind is drawn as a box saying so.
 pub fn graphic(source: &str) -> crate::graphic::Graphic {
+    graphic_with(source, &|_| None)
+}
+
+/// [`graphic`], with the icons of the installed packs: the icons are drawn into the graphic, so
+/// whoever is given it sees them, pack or no pack.
+pub fn graphic_with(source: &str, icons: icons::IconLookup) -> crate::graphic::Graphic {
     let spec = MermaidSpec::new(source);
-    let d = items(&spec.source);
+    let d = items_with(&spec.source, icons);
     crate::graphic::Graphic {
         kind: crate::graphic::GraphicKind::Diagram,
         items: d.items,
@@ -239,6 +249,8 @@ pub enum Diagram {
     State(Flow),
     /// `classDiagram`: classes and relations, laid out as a flowchart.
     Class(Flow),
+    /// `architecture-beta`: services, groups and the links between their sides.
+    Architecture(architecture::Architecture),
     Sequence(sequence::Sequence),
     Mindmap(mindmap::Mindmap),
     /// Another kind of Mermaid diagram (its first word), or no diagram at all (empty).
@@ -440,6 +452,7 @@ pub fn parse(src: &str) -> Result<Diagram, ParseError> {
         "classDiagram" | "classDiagram-v2" => class::parse(lines).map(Diagram::Class),
         // Read from the lines as written: their indentation is the tree.
         "mindmap" => mindmap::parse(&spec.source, no).map(Diagram::Mindmap),
+        "architecture-beta" | "architecture" => architecture::parse(lines).map(Diagram::Architecture),
         other => Ok(Diagram::Unsupported(clip(other))),
     }
 }

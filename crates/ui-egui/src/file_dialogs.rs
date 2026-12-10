@@ -50,6 +50,7 @@ pub fn open_filters(purpose: &str) -> &'static [(&'static str, &'static [&'stati
         "picture" => &[("Pictures", PICTURES)],
         "font" => &[("Fonts", wordcraft_fonts::FONT_FILE_EXTS)],
         "sources" => &[("Word sources", &["xml"]), ("All files", &["*"])],
+        "iconPack" => &[("Icon packs (.zip of SVG icons)", &["zip"]), ("All files", &["*"])],
         "recipients" => &[("Recipient lists", wordcraft_engine::cmd::mailings::RECIPIENT_EXTENSIONS), ("All files", &["*"])],
         _ => &[("Documents", DOCUMENTS), ("Word document", &["docx"]), ("All files", &["*"])],
     }
@@ -75,6 +76,9 @@ pub(crate) enum AfterPick {
     /// document through Manage Sources (#2640).
     #[cfg(not(target_arch = "wasm32"))]
     Sources,
+    /// Install the picked zip of SVG icons as icon pack `name` (Diagram Source pane).
+    #[cfg(not(target_arch = "wasm32"))]
+    IconPack { name: String },
     /// Hand the picked path to the open dialog (`WordApp::dialog_pick`): Templates and Add-ins,
     /// Organizer (#377).
     ForDialog,
@@ -273,6 +277,16 @@ impl WordApp {
                         n => crate::i18n::fmt(tl!("Imported {n} sources"), &[("n", &n.to_string())]),
                     };
                     self.status(msg);
+                }
+                r
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            AfterPick::IconPack { name } => {
+                let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
+                let r = self.run("diagram.installIconPack", json!({"name": name, "path": path}));
+                if let Ok(v) = &r {
+                    let n = v["icons"].as_u64().unwrap_or(0).to_string();
+                    self.status(crate::i18n::fmt(tl!("Icon pack {name} installed: {n} icons"), &[("name", &name), ("n", &n)]));
                 }
                 r
             }

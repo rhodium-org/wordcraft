@@ -30,7 +30,7 @@ const MAX_H: f32 = 648.0;
 /// What `source` is, for the params docs and errors.
 macro_rules! source_doc {
     () => {
-        "string (Mermaid: `flowchart`/`graph`, `sequenceDiagram`, `stateDiagram`, `classDiagram` or `mindmap`; another kind is kept and shown as unsupported)"
+        "string (Mermaid: `flowchart`/`graph`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `mindmap` or `architecture-beta`; another kind is kept and shown as unsupported)"
     };
 }
 const SOURCE: &str = source_doc!();
@@ -43,10 +43,25 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{} → [{index, source, type, error: {line, message} | null}] (the body's diagrams, in reading order)"#)
             .pure(),
         CommandSpec::new("diagram.source", "Diagram Source", "Diagram › Source", source)
-            .params(r#"{"index"?: n (the body's n-th diagram, 0 first; default: the selected one)} → {source, type: "flowchart"|"sequence"|"state"|"class"|"mindmap"|"unsupported", error: {line, message} | null}"#)
+            .params(r#"{"index"?: n (the body's n-th diagram, 0 first; default: the selected one)} → {source, type: "flowchart"|"sequence"|"state"|"class"|"mindmap"|"architecture"|"unsupported", error: {line, message} | null}"#)
             .pure(),
         CommandSpec::new("diagram.setSource", "Change Diagram Source", "Diagram › Source", set_source)
             .params(concat!(r#"{"source": "#, source_doc!(), r#", "index"?: n (the body's n-th diagram, 0 first; default: the selected one)} → {width, height, type} (refused with the line that can't be read; the diagram stays as it was)"#)),
+        CommandSpec::new("diagram.installIconPack", "Install Icon Pack", "Diagram › Icons", install_pack)
+            .params(r#"{"name": string (1–32 of a–z, 0–9, `-`; icons are then `name:icon`), "path"?: folder or .zip of SVG icons (a vendor's icon download, under its own terms), "files"?: {file name: SVG text}, "save"?: bool (default true: kept for later runs)} → {name, icons, skipped}"#)
+            .pure(),
+        CommandSpec::new("diagram.iconPacks", "Icon Packs", "Diagram › Icons", |_, _| Ok(Value::Array(packs::list())))
+            .params(r#"{} → [{name, icons, source}] (the installed icon packs)"#)
+            .pure(),
+        CommandSpec::new("diagram.icons", "Icons", "Diagram › Icons", icon_names)
+            .params(r#"{"pack"?: string (default: WordCraft's own icons), "query"?: string, "limit"?: n (default 200)} → {pack, icons: [name]} (what `service id(icon)` can name: `pack:name`, or one of WordCraft's own)"#)
+            .pure(),
+        CommandSpec::new("diagram.removeIconPack", "Remove Icon Pack", "Diagram › Icons", |_, v| {
+            let name = p::str(v, "name").ok_or_else(|| CmdError::Params("`name`: an installed icon pack".into()))?;
+            Ok(json!({"removed": packs::remove(name)}))
+        })
+        .params(r#"{"name": string} → {removed} (diagrams already drawn keep their icons)"#)
+        .pure(),
         CommandSpec::new("diagram.sourcePane", "Diagram Source Pane", "Diagram › Source", |s, v| {
             let on = p::bool(v, "value").unwrap_or(!s.view.diagram_pane);
             s.view.diagram_pane = on;
@@ -119,7 +134,86 @@ fn list(s: &mut Session, _: &Value) -> CmdResult {
 }
 
 fn diagram_graphic(source: &str) -> Graphic {
-    mermaid::graphic(source)
+    mermaid::graphic_with(source, &packs::lookup)
+}
+
+/// Most bytes of a zip of icons read.
+const MAX_ZIP: u64 = 512 << 20;
+
+/// The SVG files of a folder (and the folders in it) or a zip, by path.
+#[cfg(not(target_arch = "wasm32"))]
+fn svg_files(path: &str) -> Result<Vec<(String, Vec<u8>)>, CmdError> {
+    let p = std::path::Path::new(path);
+    // A folder of icons, or else one file: a zip of them.
+    let Ok((first, _)) = crate::io::list_dir(p, 1 << 16) else {
+        let bytes = crate::io::read_file_capped(path, MAX_ZIP, "icon zip").map_err(CmdError::Failed)?;
+        return wordcraft_formats::svg::svgs_in_zip(&bytes, packs::MAX_ICONS, packs::MAX_PACK_BYTES)
+            .map_err(|e| CmdError::Params(format!("{path}: {e}")));
+    };
+    let mut out = Vec::new();
+    let mut total = 0u64;
+    let mut todo = vec![(first, 0usize)];
+    while let Some((entries, depth)) = todo.pop() {
+        for e in entries {
+            if e.dir {
+                if depth < 16
+                    && let Ok((inner, _)) = crate::io::list_dir(&e.path, 1 << 16)
+                {
+                    todo.push((inner, depth + 1));
+                }
+                continue;
+            }
+            if !e.name.to_ascii_lowercase().ends_with(".svg") {
+                continue;
+            }
+            if out.len() >= packs::MAX_ICONS || total >= packs::MAX_PACK_BYTES {
+                return Ok(out);
+            }
+            if let Ok(bytes) = crate::io::read_file_capped(&e.path.to_string_lossy(), wordcraft_formats::svg::MAX_BYTES as u64, "icon") {
+                total += bytes.len() as u64;
+                out.push((e.path.to_string_lossy().into_owned(), bytes));
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn svg_files(_path: &str) -> Result<Vec<(String, Vec<u8>)>, CmdError> {
+    Err(CmdError::Disabled("the web app installs icon packs from `files`".into()))
+}
+
+fn install_pack(_: &mut Session, v: &Value) -> CmdResult {
+    let name = p::str(v, "name").ok_or_else(|| CmdError::Params("`name`: the pack's short name (aws, azure, gcp, k8s…)".into()))?;
+    let (files, source) = match (p::str(v, "path"), v.get("files").and_then(Value::as_object)) {
+        (Some(path), _) => (svg_files(path)?, path.to_string()),
+        (None, Some(files)) => (
+            files.iter().take(packs::MAX_ICONS).filter_map(|(k, s)| Some((k.clone(), s.as_str()?.as_bytes().to_vec()))).collect(),
+            "files".to_string(),
+        ),
+        (None, None) => return Err(CmdError::Params("give `path` (a folder or .zip of SVG icons) or `files` ({name: SVG text})".into())),
+    };
+    let save = p::bool(v, "save").unwrap_or(true);
+    let (icons, skipped) = packs::install(name, &source, files, save).map_err(CmdError::Params)?;
+    Ok(json!({"name": name, "icons": icons, "skipped": skipped}))
+}
+
+fn icon_names(_: &mut Session, v: &Value) -> CmdResult {
+    let query = p::str(v, "query").unwrap_or("");
+    let limit = p::u64(v, "limit").map_or(200, |l| usize::try_from(l).unwrap_or(usize::MAX)).min(packs::MAX_ICONS);
+    match p::str(v, "pack") {
+        None => {
+            let q = query.to_ascii_lowercase();
+            let names: Vec<&str> = mermaid::icons::builtin_names().into_iter().filter(|n| n.contains(&q)).take(limit).collect();
+            Ok(json!({"pack": null, "icons": names}))
+        }
+        Some(pack) => {
+            let names = packs::names(pack, query, limit).ok_or_else(|| {
+                CmdError::Params(format!("no icon pack `{}` (diagram.iconPacks lists them)", pack.chars().take(32).collect::<String>()))
+            })?;
+            Ok(json!({"pack": pack, "icons": names}))
+        }
+    }
 }
 
 fn is_diagram(o: &InlineObject) -> bool {
@@ -281,6 +375,7 @@ fn kind_of(source: &str) -> &'static str {
         Ok(mermaid::Diagram::State(_)) => "state",
         Ok(mermaid::Diagram::Class(_)) => "class",
         Ok(mermaid::Diagram::Mindmap(_)) => "mindmap",
+        Ok(mermaid::Diagram::Architecture(_)) => "architecture",
         Ok(mermaid::Diagram::Unsupported(_)) | Err(_) => "unsupported",
     }
 }
@@ -350,5 +445,6 @@ fn set_source(s: &mut Session, v: &Value) -> CmdResult {
     Ok(out)
 }
 
+pub mod packs;
 #[cfg(test)]
 mod tests;

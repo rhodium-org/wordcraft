@@ -96,7 +96,7 @@ pub fn tool_definitions() -> Value {
         tool(
             "insert_diagram",
             "Insert diagram",
-            "Insert a diagram drawn from Mermaid source at the caret: `flowchart`/`graph` (TD, LR…; node shapes, labelled links, subgraphs), `sequenceDiagram` (participants, messages, notes, loop/alt/opt boxes), `stateDiagram` (states, [*] start and end, transitions, choice, fork/join, composite states), `classDiagram` (classes with members and annotations, inheritance, composition, aggregation and other relations with multiplicities, namespaces) or `mindmap` (an indented tree; node outlines). WordCraft lays it out and draws it itself; it stays editable as source (diagram_source, set_diagram_source). Source that can't be read is refused with its line number; another kind of Mermaid diagram is kept and shown as unsupported.",
+            "Insert a diagram drawn from Mermaid source at the caret: `flowchart`/`graph` (TD, LR…; node shapes, labelled links, subgraphs), `sequenceDiagram` (participants, messages, notes, loop/alt/opt boxes), `stateDiagram` (states, [*] start and end, transitions, choice, fork/join, composite states), `classDiagram` (classes with members and annotations, inheritance, composition, aggregation and other relations with multiplicities, namespaces), `mindmap` (an indented tree; node outlines) or `architecture-beta` (groups, services with icons, junctions, links between sides: `service db(database)[Orders] in cloud`, `api:R --> L:db`). Icons are WordCraft's own (diagram_icons lists them) or an installed icon pack's, named `pack:icon` (e.g. `aws:lambda`). WordCraft lays it out and draws it itself; it stays editable as source (diagram_source, set_diagram_source). Source that can't be read is refused with its line number; another kind of Mermaid diagram is kept and shown as unsupported.",
             with_doc(obj(
                 json!({"source": s("Mermaid source"), "width": n("Width, points (default: as drawn, at most the text width)")}),
                 &["source"]
@@ -116,6 +116,13 @@ pub fn tool_definitions() -> Value {
             "Replace the Mermaid source of the body's n-th diagram (0 first; default the selected one). One undo step; refused with its line number when the source can't be read, the diagram staying as it was.",
             with_doc(obj(json!({"source": s("Mermaid source"), "index": n("The body's n-th diagram, 0 first")}), &["source"])),
             false
+        ),
+        tool(
+            "diagram_icons",
+            "Diagram icons",
+            "The icons an architecture diagram can name. With `pack`: that installed pack's icon names (filter with `query`). Without: the installed packs and WordCraft's own icon names. A pack is installed with execute diagram.installIconPack {name, path} (a folder or .zip of SVG icons the user downloaded from its maker) and removed with diagram.removeIconPack {name}.",
+            obj(json!({"pack": s("An installed pack's name, e.g. aws"), "query": s("Part of the icon names to find")}), &[]),
+            true
         ),
         tool(
             "batch",
@@ -312,6 +319,20 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
             }
             None => ToolResult::error("missing `source`: Mermaid source"),
         },
+        "diagram_icons" => {
+            let query = st("query").unwrap_or("");
+            match st("pack") {
+                Some(pack) => wrap(exec(b, "diagram.icons", json!({"pack": pack, "query": query}), None)),
+                None => {
+                    let packs = exec(b, "diagram.iconPacks", json!({}), None);
+                    let own = exec(b, "diagram.icons", json!({"query": query}), None);
+                    match (packs, own) {
+                        (Ok(p), Ok(o)) => ToolResult::json(&json!({"packs": p, "builtin": o["icons"]})),
+                        (Err(e), _) | (_, Err(e)) => ToolResult::error(e),
+                    }
+                }
+            }
+        }
         "batch" => {
             let keep = a.get("keepGoing").and_then(Value::as_bool).unwrap_or(false);
             let mut out = Vec::new();
