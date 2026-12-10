@@ -16,7 +16,7 @@ const LOG = `<script>
 window.__log = [];
 {
   const c = document.getElementById('wordcraft_canvas');
-  for (const k of ['ready', 'save', 'dirty', 'failed', 'open-request', 'document']) c.addEventListener('wordcraft:' + k, (e) => {
+  for (const k of ['ready', 'save', 'dirty', 'failed', 'open-request', 'document', 'caret']) c.addEventListener('wordcraft:' + k, (e) => {
     const d = e.detail || {};
     window.__log.push({ kind: k, ...Object.fromEntries(Object.entries(d).filter(([n]) => n !== 'bytes')), bytes: d.bytes ? d.bytes.byteLength : undefined, at: performance.now() });
   });
@@ -272,6 +272,15 @@ try {
     const ranged = await run('collab.setOtherCarets', { carets: [{ member: 'proof', label: 'Proof', colour: 'hsl(200 70% 40%)', block: pulled.ok?.order?.[0], off: 0, anchor: { block: pulled.ok?.order?.[0], off: 0 } }] });
     await run('collab.setOtherCarets', { carets: [] });
     check('collab.setOtherCarets takes another member\'s selection', ranged.ok?.carets === 1, ranged);
+    // wordcraft:caret: where this person is goes to the host in the pass that moved the caret, as
+    // collab.pull says it, with no pull of the host's.
+    await run('text.insert', { text: 'Caret' });
+    await run('collab.pull', {});
+    t = await now();
+    await run('caret.set', { pos: { story: 'body', path: [0], off: 3 } });
+    await pause(300);
+    const moved = (await since(t)).filter((e) => e.kind === 'caret');
+    check('wordcraft:caret says where the caret moved to, by block id, with no pull', moved.length >= 1 && moved.at(-1).caret?.id === pulled.ok?.order?.[0] && moved.at(-1).caret?.off === 3 && moved.at(-1).anchor === null, moved);
   }
 } finally {
   await writeFile(join(OUT, 'results.json'), JSON.stringify(results, null, 1));

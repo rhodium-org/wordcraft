@@ -66,6 +66,11 @@ impl WordApp {
         if let Some(f) = &self.services.on_author {
             f(&self.session.author);
         }
+        if let Some(f) = &self.services.on_caret
+            && let Some(at) = wordcraft_engine::cmd::collab::own_caret(&self.session)
+        {
+            f(&at);
+        }
         if let Some(f) = &self.services.on_dirty {
             f(self.session.dirty || panes::has_comment_drafts(self) || self.save_unconfirmed());
         }

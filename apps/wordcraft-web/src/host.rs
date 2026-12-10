@@ -37,7 +37,10 @@
 //!   `auto: true`, so the host can store it without asking anything. `wordcraft:author {name}`
 //!   says the user's name whenever it changes: a host that names the user (`?author=` at the
 //!   start, or `file.setAuthor {name}` through `window.wordcraft` once it knows the name) hears it
-//!   back once, and hears a new one the person gives in File › Options. A host page shows no
+//!   back once, and hears a new one the person gives in File › Options. Several writing one
+//!   document (the mesh-spike branch): `wordcraft:caret {caret, anchor}` says where this person
+//!   is, as `collab.pull` says it, in the pass that moved the caret or the selection, so a host
+//!   tells the others at once instead of at its next pull. A host page shows no
 //!   community (Discord) button: the page is the host's.
 //!
 //! In both host modes the host sends the document to edit, so no sample opens, saves are handed
@@ -144,6 +147,17 @@ impl Bridge {
             }
             if ext.post_author(name).is_ok() {
                 *said.borrow_mut() = Some(name.to_string());
+            }
+        }));
+        // Several writing one document (mesh-spike): where this person is, said in the pass that
+        // moved the caret or the selection, and again only when it changes.
+        let (ext, said) = (self.ext.clone(), std::cell::RefCell::new(None::<serde_json::Value>));
+        services.on_caret = Some(Box::new(move |at: &serde_json::Value| {
+            if said.borrow().as_ref() == Some(at) {
+                return;
+            }
+            if ext.post_caret(at).is_ok() {
+                *said.borrow_mut() = Some(at.clone());
             }
         }));
     }
