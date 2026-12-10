@@ -14,18 +14,18 @@ use crate::para::ShapeKind;
 use crate::props::Rgb;
 
 /// Text size, points.
-const SIZE: f32 = 11.0;
+pub(super) const SIZE: f32 = 11.0;
 /// Estimated width of a character, in text sizes.
 const CHAR_W: f32 = 0.56;
 /// Line height, in text sizes.
-const LINE: f32 = 1.25;
+pub(super) const LINE: f32 = 1.25;
 /// Space inside a node around its text.
-const PAD: f32 = 8.0;
+pub(super) const PAD: f32 = 8.0;
 /// Space between nodes in a layer, and between layers.
 const GAP: f32 = 28.0;
 const LAYER_GAP: f32 = 44.0;
 /// Space around the whole drawing.
-const MARGIN: f32 = 8.0;
+pub(super) const MARGIN: f32 = 8.0;
 /// Arrowhead length.
 const HEAD: f32 = 7.0;
 /// Most points long links pass through, all together: past it a link is drawn straight.
@@ -35,13 +35,13 @@ const MAX_DASHES: f32 = 200.0;
 
 const NODE_FILL: Rgb = Rgb(0xE8, 0xF0, 0xFE);
 const NODE_LINE: Rgb = Rgb(0x3B, 0x5B, 0xA5);
-const TEXT: Rgb = Rgb(0x1F, 0x29, 0x37);
-const LINK: Rgb = Rgb(0x4B, 0x55, 0x63);
-const GROUP_FILL: Rgb = Rgb(0xF5, 0xF7, 0xFA);
-const GROUP_LINE: Rgb = Rgb(0x9C, 0xA3, 0xAF);
+pub(super) const TEXT: Rgb = Rgb(0x1F, 0x29, 0x37);
+pub(super) const LINK: Rgb = Rgb(0x4B, 0x55, 0x63);
+pub(super) const GROUP_FILL: Rgb = Rgb(0xF5, 0xF7, 0xFA);
+pub(super) const GROUP_LINE: Rgb = Rgb(0x9C, 0xA3, 0xAF);
 const NOTE_FILL: Rgb = Rgb(0xFF, 0xF7, 0xD6);
 const NOTE_LINE: Rgb = Rgb(0xC9, 0xA2, 0x27);
-const WHITE: Rgb = Rgb(0xFF, 0xFF, 0xFF);
+pub(super) const WHITE: Rgb = Rgb(0xFF, 0xFF, 0xFF);
 const ERROR_LINE: Rgb = Rgb(0xB4, 0x23, 0x18);
 
 /// A diagram drawn: its items, the size they were made for, and the error its source has.
@@ -55,15 +55,22 @@ pub struct DiagramDrawing {
 
 /// `source` drawn: the diagram, or a box saying why it can't be.
 pub fn items(source: &str) -> DiagramDrawing {
+    items_with(source, &|_| None)
+}
+
+/// [`items`], with the icons of the installed packs (see `icons`).
+pub fn items_with(source: &str, icons: super::icons::IconLookup) -> DiagramDrawing {
     match parse(source) {
+        Ok(Diagram::Architecture(a)) => super::architecture::draw(&a, icons),
         Ok(Diagram::Flow(f)) => flow(&f),
         Ok(Diagram::Sequence(s)) => sequence(&s),
         Ok(Diagram::Unsupported(kind)) if kind.is_empty() => {
             message_box(&["Empty diagram", "Write Mermaid source, e.g. `flowchart TD` and `A --> B`."], None)
         }
-        Ok(Diagram::Unsupported(kind)) => {
-            message_box(&[&format!("`{kind}` diagrams are not supported"), "Supported: flowchart (graph) and sequenceDiagram."], None)
-        }
+        Ok(Diagram::Unsupported(kind)) => message_box(
+            &[&format!("`{kind}` diagrams are not supported"), "Supported: flowchart (graph), sequenceDiagram and architecture-beta."],
+            None,
+        ),
         Err(e) => {
             let text = e.to_string();
             message_box(&["This diagram has an error", &text], Some(e))
@@ -71,12 +78,12 @@ pub fn items(source: &str) -> DiagramDrawing {
     }
 }
 
-fn text_w(s: &str) -> f32 {
+pub(super) fn text_w(s: &str) -> f32 {
     s.chars().count() as f32 * SIZE * CHAR_W
 }
 
 /// A label's lines and its size, points.
-fn measure(label: &str) -> (Vec<String>, f32, f32) {
+pub(super) fn measure(label: &str) -> (Vec<String>, f32, f32) {
     let lines: Vec<String> = label.split('\n').map(str::to_string).collect();
     let w = lines.iter().map(|l| text_w(l)).fold(0.0, f32::max);
     let h = lines.len().max(1) as f32 * SIZE * LINE;
@@ -84,7 +91,7 @@ fn measure(label: &str) -> (Vec<String>, f32, f32) {
 }
 
 /// `label` as centred lines in `rect`.
-fn text(out: &mut Vec<GraphicItem>, rect: [f32; 4], label: &str, bold: bool) {
+pub(super) fn text(out: &mut Vec<GraphicItem>, rect: [f32; 4], label: &str, bold: bool) {
     let (lines, _, h) = measure(label);
     let line_h = SIZE * LINE;
     let top = rect[1] + (rect[3] - h) / 2.0;
@@ -104,15 +111,15 @@ fn text(out: &mut Vec<GraphicItem>, rect: [f32; 4], label: &str, bold: bool) {
     }
 }
 
-fn shape(out: &mut Vec<GraphicItem>, rect: [f32; 4], kind: ShapeKind, fill: Option<Rgb>, stroke: Rgb, width: f32) {
+pub(super) fn shape(out: &mut Vec<GraphicItem>, rect: [f32; 4], kind: ShapeKind, fill: Option<Rgb>, stroke: Rgb, width: f32) {
     out.push(GraphicItem::Shape { rect, kind, fill, stroke: Some(stroke), stroke_width: width });
 }
 
-fn path(out: &mut Vec<GraphicItem>, segs: Vec<PathSeg>, fill: Option<Rgb>, stroke: Option<Rgb>, width: f32) {
+pub(super) fn path(out: &mut Vec<GraphicItem>, segs: Vec<PathSeg>, fill: Option<Rgb>, stroke: Option<Rgb>, width: f32) {
     out.push(GraphicItem::Path { segs, fill, stroke, stroke_width: width });
 }
 
-fn polygon(pts: &[(f32, f32)]) -> Vec<PathSeg> {
+pub(super) fn polygon(pts: &[(f32, f32)]) -> Vec<PathSeg> {
     let mut segs = Vec::with_capacity(pts.len() + 1);
     for (i, (x, y)) in pts.iter().enumerate() {
         segs.push(if i == 0 { PathSeg::Move(*x, *y) } else { PathSeg::Line(*x, *y) });
@@ -122,7 +129,7 @@ fn polygon(pts: &[(f32, f32)]) -> Vec<PathSeg> {
 }
 
 /// A box with lines of text: an unsupported diagram, or one with an error.
-fn message_box(lines: &[&str], error: Option<ParseError>) -> DiagramDrawing {
+pub(super) fn message_box(lines: &[&str], error: Option<ParseError>) -> DiagramDrawing {
     let w = lines.iter().map(|l| text_w(l)).fold(160.0, f32::max) + 2.0 * PAD;
     let h = lines.len() as f32 * SIZE * LINE + 2.0 * PAD;
     let mut items = Vec::new();
@@ -628,7 +635,7 @@ fn draw_node(out: &mut Vec<GraphicItem>, r: [f32; 4], s: NodeShape) {
 }
 
 /// A line through `pts`, dotted as short dashes, with its heads.
-fn draw_link(out: &mut Vec<GraphicItem>, pts: &[(f32, f32)], stroke: Stroke, head: Head, tail: Head) {
+pub(super) fn draw_link(out: &mut Vec<GraphicItem>, pts: &[(f32, f32)], stroke: Stroke, head: Head, tail: Head) {
     let width = if stroke == Stroke::Thick { 2.5 } else { 1.2 };
     if pts.len() < 2 {
         return;
@@ -704,7 +711,7 @@ fn end_mark(out: &mut Vec<GraphicItem>, a: (f32, f32), b: (f32, f32), head: Head
 }
 
 /// A polyline as dashes `on` long with `off` between.
-fn dashes(pts: &[(f32, f32)], on: f32, off: f32) -> Vec<PathSeg> {
+pub(super) fn dashes(pts: &[(f32, f32)], on: f32, off: f32) -> Vec<PathSeg> {
     let total: f32 = pts
         .windows(2)
         .filter_map(|p| Some((p.first()?, p.get(1)?)))

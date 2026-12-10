@@ -221,3 +221,99 @@ fn many_long_links_stay_bounded() {
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     well_placed(&d);
 }
+
+const ARCH: &str = "architecture-beta
+    group cloud(cloud)[Cloud]
+    group net(network)[Private network] in cloud
+    service web(browser)[Web app]
+    service api(gateway)[API] in cloud
+    service fn(function)[Orders] in net
+    service db(database)[Orders DB] in net
+    service q(acme:queue-service)[Events] in cloud
+    junction hub in net
+    web:R --> L:api
+    api:B -- T:hub
+    hub:L -- R:fn
+    hub:B --> T:db
+    api:R -[publish]-> L:q";
+
+#[test]
+fn an_architecture_diagram_reads_groups_services_junctions_and_links() {
+    let Ok(Diagram::Architecture(a)) = parse(ARCH) else { panic!("not read") };
+    assert_eq!(a.groups.len(), 2);
+    assert_eq!(a.groups[1].parent, Some(0));
+    assert_eq!(a.services.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["web", "api", "fn", "db", "q", "hub"]);
+    assert_eq!(a.services[4].icon.as_deref(), Some("acme:queue-service"));
+    assert!(a.services[5].junction);
+    assert_eq!(a.links.len(), 5);
+    assert!(a.links[0].head && !a.links[0].tail);
+    assert_eq!(a.links[4].label, "publish");
+    for (src, line) in [
+        ("architecture-beta\nservice a[x] in nowhere", 2),
+        ("architecture-beta\nservice a\nservice a", 3),
+        ("architecture-beta\nservice a\nservice b\na:X -- L:b", 4),
+        ("architecture-beta\nservice a\na:R -- L:b", 3),
+        ("architecture-beta\nservice a(db[x]", 2),
+    ] {
+        assert_eq!(parse(src).err().map(|e| e.line), Some(line), "{src}");
+    }
+}
+
+#[test]
+fn an_architecture_diagram_is_laid_out_by_its_links_with_groups_around_their_services() {
+    let looked_up = std::cell::RefCell::new(Vec::new());
+    let lookup = |n: &str| {
+        looked_up.borrow_mut().push(n.to_string());
+        (n == "acme:queue-service").then(|| {
+            vec![GraphicItem::Path {
+                segs: vec![crate::graphic::PathSeg::Move(0.0, 0.0), crate::graphic::PathSeg::Line(1.0, 1.0)],
+                fill: None,
+                stroke: Some(crate::props::Rgb(1, 2, 3)),
+                stroke_width: 0.1,
+            }]
+        })
+    };
+    let d = items_with(ARCH, &lookup);
+    well_placed(&d);
+    assert!(d.error.is_none());
+    assert_eq!(*looked_up.borrow(), ["acme:queue-service"], "only a pack's names are looked up");
+    let text_at = |t: &str| {
+        d.items
+            .iter()
+            .find_map(|i| if let GraphicItem::Text { text, rect, .. } = i { (text == t).then_some(*rect) } else { None })
+            .unwrap_or_else(|| panic!("no {t}"))
+    };
+    // web:R --> L:api puts the API right of the web app; hub:B --> T:db the database below.
+    assert!(text_at("API")[0] > text_at("Web app")[0]);
+    assert!(text_at("Orders DB")[1] > text_at("API")[1]);
+    assert!(text_at("Events")[0] > text_at("API")[0]);
+    // The pack's icon is drawn, scaled into its place.
+    assert!(d.items.iter().any(|i| matches!(i, GraphicItem::Path { stroke: Some(crate::props::Rgb(1, 2, 3)), .. })));
+    // Without the pack the same source draws a plain box there instead.
+    well_placed(&items(ARCH));
+}
+
+#[test]
+fn hostile_architecture_sources_stay_bounded() {
+    let mut src = String::from("architecture-beta\n");
+    for i in 0..MAX_NODES {
+        src.push_str(&format!("service s{i}\n"));
+    }
+    for i in 1..MAX_NODES {
+        src.push_str(&format!("s0:{} -- L:s{i}\n", ["R", "B", "L", "T"][i % 4]));
+    }
+    let d = items(&src);
+    well_placed(&d);
+    assert!(d.w < 200_000.0 && d.h < 200_000.0, "{} × {}", d.w, d.h);
+    let deep = format!("architecture-beta\ngroup g0\n{}", (1..40).map(|i| format!("group g{i} in g{}\n", i - 1)).collect::<String>());
+    assert!(parse(&deep).is_err());
+    for junk in [
+        "architecture-beta\n:",
+        "architecture-beta\nservice a\na:R--",
+        "architecture-beta\nservice a\na:R <-[ x> L:a",
+        "architecture-beta\nservice a(:::)[]",
+    ] {
+        let _ = parse(junk);
+        well_placed(&items(junk));
+    }
+}
