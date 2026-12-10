@@ -8,8 +8,13 @@
 //!
 //! Every value from outside (commands, files) goes through [`ChartSpec::sanitize`]: series,
 //! points and text lengths are capped and values that aren't finite numbers become gaps.
+//!
+//! Colours are optional: a series without one (and a pie or doughnut slice without one) takes
+//! the theme's accent colours in turn, as Word draws a chart nobody has recoloured.
 
 use serde::{Deserialize, Serialize};
+
+use crate::props::Rgb;
 
 /// Most series in a chart.
 pub const MAX_SERIES: usize = 255;
@@ -123,13 +128,33 @@ impl LegendPos {
     }
 }
 
-/// One series: its name and a value per category (`None` = no value, a gap).
+/// One series: its name, a value per category (`None` = no value, a gap) and its colours.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartSeries {
     pub name: String,
     #[serde(default)]
     pub values: Vec<Option<f64>>,
+    /// The series' colour (bars, columns, areas, the line, scatter markers); `None`: the theme's.
+    /// Pie and doughnut charts colour slices instead ([`ChartSeries::point_colors`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgb>,
+    /// A colour per point, by category (pie and doughnut slices); `None`: the theme's. Other chart
+    /// types keep them for when the chart becomes a pie again, but don't draw or save them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub point_colors: Vec<Option<Rgb>>,
+}
+
+impl ChartSeries {
+    /// A series named `name` with `values` and the theme's colours.
+    pub fn new(name: impl Into<String>, values: Vec<Option<f64>>) -> ChartSeries {
+        ChartSeries { name: name.into(), values, ..Default::default() }
+    }
+
+    /// The colour of point `i`, if one is set.
+    pub fn point_color(&self, i: usize) -> Option<Rgb> {
+        self.point_colors.get(i).copied().flatten()
+    }
 }
 
 /// A chart WordCraft can edit.
@@ -168,7 +193,7 @@ impl ChartSpec {
         ChartSpec {
             kind,
             categories: categories.into_iter().map(str::to_string).collect(),
-            series: series.into_iter().map(|(n, v)| ChartSeries { name: n.to_string(), values: v.into_iter().map(Some).collect() }).collect(),
+            series: series.into_iter().map(|(n, v)| ChartSeries::new(n, v.into_iter().map(Some).collect())).collect(),
             title: None,
             legend: Some(LegendPos::Bottom),
             data_labels: false,
@@ -184,7 +209,8 @@ impl ChartSpec {
     /// characters turned into spaces and the ends trimmed (an empty title is none); at most
     /// [`MAX_POINTS`] categories, [`MAX_SERIES`] series and [`MAX_CELLS`] cells; values that
     /// aren't finite become gaps; every series as long as the categories (padded with gaps,
-    /// categories padded with empty labels to the longest series).
+    /// categories padded with empty labels to the longest series); point colours no more than
+    /// the points, without unset ones at the end.
     pub fn sanitize(&mut self) {
         self.series.truncate(MAX_SERIES);
         let longest = self.series.iter().map(|s| s.values.len()).max().unwrap_or(0);
@@ -203,8 +229,17 @@ impl ChartSpec {
                 *v = v.filter(|x| x.is_finite());
             }
             s.values.resize(n, None);
+            s.point_colors.truncate(n);
+            while s.point_colors.last().is_some_and(Option::is_none) {
+                s.point_colors.pop();
+            }
         }
         self.title = self.title.as_deref().map(clean_text).filter(|t| !t.is_empty());
+    }
+
+    /// Whether any series or point has a colour of its own.
+    pub fn has_colors(&self) -> bool {
+        self.series.iter().any(|s| s.color.is_some() || s.point_colors.iter().any(Option::is_some))
     }
 
     /// The chart after `sanitize`.
@@ -229,7 +264,7 @@ mod tests {
         let mut c = ChartSpec {
             categories: vec!["a".into(); MAX_POINTS + 10],
             series: (0..MAX_SERIES + 5)
-                .map(|i| ChartSeries { name: format!("{}\n{}", "x".repeat(400), i), values: vec![Some(f64::NAN), Some(f64::INFINITY), Some(1.0)] })
+                .map(|i| ChartSeries::new(format!("{}\n{}", "x".repeat(400), i), vec![Some(f64::NAN), Some(f64::INFINITY), Some(1.0)]))
                 .collect(),
             title: Some("  ".into()),
             ..Default::default()
@@ -248,14 +283,29 @@ mod tests {
 
     #[test]
     fn short_categories_are_padded_to_the_longest_series() {
-        let c = ChartSpec {
-            categories: vec!["a".into()],
-            series: vec![ChartSeries { name: "s".into(), values: vec![Some(1.0), Some(2.0)] }],
-            ..Default::default()
-        }
-        .sanitized();
+        let c = ChartSpec { categories: vec!["a".into()], series: vec![ChartSeries::new("s", vec![Some(1.0), Some(2.0)])], ..Default::default() }
+            .sanitized();
         assert_eq!(c.categories, vec!["a".to_string(), String::new()]);
         assert_eq!(ChartType::from_id("BARSTACKED"), Some(ChartType::BarStacked));
         assert_eq!(LegendPos::from_id("top"), Some(LegendPos::Top));
+    }
+
+    #[test]
+    fn point_colors_are_held_to_the_points_and_old_json_still_reads() {
+        let red = Some(Rgb(255, 0, 0));
+        let mut c = ChartSpec::sample(ChartType::Pie);
+        c.series[0].point_colors = vec![red, None, None, None, None, red];
+        c.sanitize();
+        assert_eq!(c.series[0].point_colors, vec![red]);
+        assert!(c.has_colors());
+        // A chart saved before colours existed reads with the theme's colours, and one with none
+        // set writes no colour fields.
+        let old: ChartSpec = serde_json::from_str(r#"{"type":"pie","categories":["a"],"series":[{"name":"s","values":[1]}]}"#).unwrap();
+        assert_eq!(old.series[0].color, None);
+        assert!(!old.has_colors());
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("color"), "{json}");
+        let back: ChartSpec = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
     }
 }

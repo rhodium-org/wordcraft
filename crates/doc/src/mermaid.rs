@@ -88,13 +88,117 @@ pub fn graphic(source: &str) -> crate::graphic::Graphic {
     }
 }
 
-/// What begins the description of a picture that stands for a diagram in a file that has no
-/// diagrams: the rest is its source (and, on a line of its own, its alternative text). It is a
-/// Mermaid comment, so the whole description is Mermaid source too.
+/// The keyword of the PNG text chunk (`iTXt`, uncompressed) that holds a diagram's source in the
+/// picture standing for it in a file that has no diagrams ([`png_with_source`]). Inside the
+/// picture, the source survives a program that changes or clears the picture's description, and
+/// screen readers read the description (the diagram's alternative text), not the source.
+pub const PNG_KEYWORD: &str = "wordcraft:mermaid";
+/// Most chunks looked at in a picture before giving up on finding the source.
+const MAX_PNG_CHUNKS: usize = 4_096;
+const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+/// `png` with `source` in an `iTXt` chunk ([`PNG_KEYWORD`]) after its header chunk, replacing
+/// any such chunk it had. `None` when `png` isn't a PNG.
+pub fn png_with_source(png: &[u8], source: &str) -> Option<Vec<u8>> {
+    let source = MermaidSpec::new(source).source;
+    let chunks = png_chunks(png)?;
+    let mut data = Vec::with_capacity(PNG_KEYWORD.len() + 5 + source.len());
+    data.extend_from_slice(PNG_KEYWORD.as_bytes());
+    // Keyword end, not compressed, compression method, no language tag, no translated keyword.
+    data.extend_from_slice(&[0, 0, 0, 0, 0]);
+    data.extend_from_slice(source.as_bytes());
+    let len = u32::try_from(data.len()).ok()?;
+    let mut out = Vec::with_capacity(png.len() + data.len() + 12);
+    out.extend_from_slice(PNG_SIGNATURE);
+    let mut written = false;
+    for (kind, body, raw) in &chunks {
+        if *kind == b"iTXt" && itxt_source(body).is_some() {
+            continue;
+        }
+        out.extend_from_slice(raw);
+        // After the header chunk, which comes first.
+        if !written {
+            written = true;
+            out.extend_from_slice(&len.to_be_bytes());
+            let mut crc = Crc::new();
+            crc.update(b"iTXt");
+            crc.update(&data);
+            out.extend_from_slice(b"iTXt");
+            out.extend_from_slice(&data);
+            out.extend_from_slice(&crc.finish().to_be_bytes());
+        }
+    }
+    Some(out)
+}
+
+/// The diagram source a picture holds ([`png_with_source`]), if it is a PNG that holds one.
+pub fn source_from_png(png: &[u8]) -> Option<String> {
+    png_chunks(png)?.into_iter().find_map(|(kind, body, _)| if kind == b"iTXt" { itxt_source(body) } else { None })
+}
+
+/// The source in an `iTXt` chunk's data when its keyword is [`PNG_KEYWORD`] and it is
+/// uncompressed UTF-8.
+fn itxt_source(body: &[u8]) -> Option<String> {
+    let rest = body.strip_prefix(PNG_KEYWORD.as_bytes())?.strip_prefix(&[0u8])?;
+    // Compression flag and method: only uncompressed text is read.
+    let rest = rest.strip_prefix(&[0u8, 0u8])?;
+    let after_lang = rest.get(rest.iter().position(|b| *b == 0)? + 1..)?;
+    let text = after_lang.get(after_lang.iter().position(|b| *b == 0)? + 1..)?;
+    let text = std::str::from_utf8(text).ok()?;
+    Some(MermaidSpec::new(text).source)
+}
+
+/// A PNG's chunks up to its end chunk: (type, data, whole chunk), at most [`MAX_PNG_CHUNKS`].
+/// `None` when it isn't a PNG or a chunk runs past the end.
+fn png_chunks(png: &[u8]) -> Option<Vec<(&[u8], &[u8], &[u8])>> {
+    let mut at = PNG_SIGNATURE.len();
+    if png.get(..at)? != PNG_SIGNATURE {
+        return None;
+    }
+    let mut out = Vec::new();
+    while at < png.len() && out.len() < MAX_PNG_CHUNKS {
+        let len = usize::try_from(u32::from_be_bytes(png.get(at..at.checked_add(4)?)?.try_into().ok()?)).ok()?;
+        let end = at.checked_add(12)?.checked_add(len)?;
+        let raw = png.get(at..end)?;
+        let kind = raw.get(4..8)?;
+        let body = raw.get(8..8 + len)?;
+        out.push((kind, body, raw));
+        at = end;
+        if kind == b"IEND" {
+            break;
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// CRC-32 as PNG chunks use it (ISO 3309).
+struct Crc(u32);
+
+impl Crc {
+    fn new() -> Crc {
+        Crc(0xFFFF_FFFF)
+    }
+    fn update(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= u32::from(*b);
+            for _ in 0..8 {
+                self.0 = if self.0 & 1 == 1 { 0xEDB8_8320 ^ (self.0 >> 1) } else { self.0 >> 1 };
+            }
+        }
+    }
+    fn finish(&self) -> u32 {
+        self.0 ^ 0xFFFF_FFFF
+    }
+}
+
+/// What began the description of a picture that stood for a diagram, in files saved before the
+/// source went into the picture itself ([`png_with_source`]): the rest is its source (and, on a
+/// line of its own, its alternative text). Such files still open as diagrams.
 pub const PICTURE_MARK: &str = "%% wordcraft:mermaid";
 const ALT_MARK: &str = "%% alt: ";
 
-/// The description of a picture standing for a diagram with `source` and `alt` text.
+/// The description of a picture standing for a diagram with `source` and `alt` text, as files
+/// saved before [`png_with_source`] held it.
 pub fn picture_description(source: &str, alt: &str) -> String {
     let alt: String = alt.chars().take(MAX_DESCRIPTION_ALT).map(|c| if c.is_control() { ' ' } else { c }).collect();
     if alt.trim().is_empty() { format!("{PICTURE_MARK}\n{source}") } else { format!("{PICTURE_MARK}\n{ALT_MARK}{}\n{source}", alt.trim()) }

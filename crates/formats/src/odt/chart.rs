@@ -229,7 +229,7 @@ impl Reader {
                 };
                 let name = s.label.as_deref().and_then(|a| cells_of(a).first().copied()).map(|at| label(self.cell(at))).unwrap_or_default();
                 let name = if name.is_empty() { format!("Series {}", i + 1) } else { name };
-                ChartSeries { name, values }
+                ChartSeries::new(name, values)
             })
             .collect();
         // A scatter chart's x values: its first series' domain.

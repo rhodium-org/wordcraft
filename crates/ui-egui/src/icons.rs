@@ -414,7 +414,7 @@ fn paint_clipboard_to_insert(pen: &Pen, name: &str) -> bool {
             pen.frect(11.0, 6.0, 16.0, 9.0, a);
             pen.frect(11.0, 11.5, 16.0, 14.5, a);
         }
-        "smartArtColors" => {
+        "smartArtColors" | "chartColors" => {
             pen.fcircle(7.0, 7.5, 4.0, a);
             pen.fcircle(13.0, 7.5, 4.0, orange);
             pen.fcircle(10.0, 13.0, 4.0, green);

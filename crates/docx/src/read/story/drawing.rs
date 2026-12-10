@@ -247,12 +247,24 @@ impl Reader<'_> {
         if let Some(g) = self.graphics.get(&key) {
             return g.clone();
         }
-        let items = if self.chunks.graphic == 0 { Vec::new() } else { self.graphic_items(kind, &key.1, w, h) };
+        let mut items = if self.chunks.graphic == 0 { Vec::new() } else { self.graphic_items(kind, &key.1, w, h) };
         self.chunks.graphic = self.chunks.graphic.saturating_sub(graphic_work(&items));
         // A chart or SmartArt that is exactly what WordCraft writes for its model can be edited
         // (and is written from the model); any other stays as it was read.
         let chart = match kind {
-            GraphicKind::Chart if !items.is_empty() => self.graphic_part(&key.1).and_then(|space| crate::chart_spec::spec_of(&space)).map(Arc::new),
+            GraphicKind::Chart if !items.is_empty() => self.graphic_part(&key.1).and_then(|space| {
+                let mut spec = crate::chart_spec::spec_of(&space)?;
+                // Its workbook's values, when a program changed them without updating the chart.
+                let book = crate::chart_spec::workbook_rel(&space)
+                    .and_then(|id| crate::read::part_of(&self.pkg.rels(&key.1), id, rt::PACKAGE))
+                    .and_then(|book| self.pkg.get(&book));
+                if let Some(book) = book
+                    && crate::chart_spec::with_workbook(&mut spec, book)
+                {
+                    items = crate::chart_spec::chart_items(&spec, &self.doc.settings.theme_colors, w, h);
+                }
+                Some(Arc::new(spec))
+            }),
             _ => None,
         };
         let smart_art = match kind {
