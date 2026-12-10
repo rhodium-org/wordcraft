@@ -244,10 +244,12 @@ fn render(graphic: &Arc<Graphic>, w: f32, h: f32) -> Option<Vec<u8>> {
     (!png.is_empty()).then_some(png)
 }
 
-/// `doc` with each diagram as a picture of it whose description holds its source, for a format
-/// that has no diagrams (Word, ODF, RTF, HTML…): Word and other programs show the picture, and a
-/// Word or ODF file opened again in WordCraft has the diagram again ([`restore`]). Formats that
-/// keep no picture description (RTF) keep only the picture. `None` when there is no diagram.
+/// `doc` with each diagram as a picture of it that holds its source (a PNG text chunk,
+/// [`mermaid::png_with_source`]), for a format that has no diagrams (Word, ODF, RTF, HTML…):
+/// Word and other programs show the picture, and a file opened again in WordCraft has the diagram
+/// again ([`restore`]). The picture's description is the diagram's alternative text only, so
+/// changing it, clearing it or marking the picture decorative keeps the source, and screen
+/// readers don't read the source out. `None` when there is no diagram.
 pub(crate) fn as_pictures(doc: &Document) -> Option<Document> {
     let mut out = doc.clone();
     let mut media: Vec<(String, Vec<u8>)> = Vec::new();
@@ -255,7 +257,7 @@ pub(crate) fn as_pictures(doc: &Document) -> Option<Document> {
     out.objects_mut(&is_diagram, &mut |o| {
         let InlineObject::Graphic { w, h, alt, float, graphic } = o else { return };
         let Some(spec) = graphic.mermaid.clone() else { return };
-        let Some(png) = render(graphic, *w, *h) else { return };
+        let Some(png) = render(graphic, *w, *h).and_then(|png| mermaid::png_with_source(&png, &spec.source)) else { return };
         let key = loop {
             n += 1;
             let key = format!("diagram{n}.png");
@@ -263,12 +265,11 @@ pub(crate) fn as_pictures(doc: &Document) -> Option<Document> {
                 break key;
             }
         };
-        let description = mermaid::picture_description(&spec.source, alt);
         *o = InlineObject::Image {
             media: key.clone(),
             w: *w,
             h: *h,
-            alt: description,
+            alt: alt.clone(),
             float: float.clone(),
             crop: [0.0; 4],
             fx: Default::default(),
@@ -319,13 +320,24 @@ fn pictures_shown(doc: &Document) -> std::collections::HashSet<String> {
     out
 }
 
-/// Pictures that stand for diagrams (see [`as_pictures`]) made diagrams again.
+/// Pictures that stand for diagrams (see [`as_pictures`]) made diagrams again: from the source in
+/// the picture first, else from a description that holds it (files saved before the source went
+/// into the picture).
 pub(crate) fn restore(doc: &mut Document) {
-    let stands = |o: &InlineObject| matches!(o, InlineObject::Image { alt, .. } if alt.starts_with(mermaid::PICTURE_MARK));
+    let in_pictures: std::collections::HashMap<String, String> =
+        doc.media.iter().filter_map(|(key, bytes)| mermaid::source_from_png(bytes).map(|src| (key.clone(), src))).collect();
+    let stands = |o: &InlineObject| matches!(o, InlineObject::Image { media, alt, .. } if in_pictures.contains_key(media) || alt.starts_with(mermaid::PICTURE_MARK));
     let mut gone: Vec<String> = Vec::new();
     doc.objects_mut(&stands, &mut |o| {
         let InlineObject::Image { media, w, h, alt, float, .. } = o else { return };
-        let Some((source, alt)) = mermaid::from_picture_description(alt) else { return };
+        let old = mermaid::from_picture_description(alt);
+        let (source, alt) = match (in_pictures.get(media.as_str()), old) {
+            // A description from an older save that still holds the source: its alternative text.
+            (Some(src), Some((_, old_alt))) => (src.clone(), old_alt),
+            (Some(src), None) => (src.clone(), alt.clone()),
+            (None, Some(old)) => old,
+            (None, None) => return,
+        };
         gone.push(media.clone());
         *o = InlineObject::Graphic { w: *w, h: *h, alt, float: float.clone(), graphic: Arc::new(diagram_graphic(&source)) };
     });

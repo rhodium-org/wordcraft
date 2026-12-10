@@ -1,5 +1,5 @@
-//! Insert › Chart and the Chart Design tab: insert a chart, change its type, data, title, legend
-//! and data labels.
+//! Insert › Chart and the Chart Design tab: insert a chart, change its type, data, title, legend,
+//! data labels and colours.
 //!
 //! A chart is an inline [`InlineObject::Graphic`] whose graphic keeps its model
 //! ([`ChartSpec`]); it is drawn by the same code that draws charts read from files, and saved as
@@ -23,12 +23,14 @@ pub const DEFAULT_W: f32 = 15.0 / 2.54 * 72.0;
 pub const DEFAULT_H: f32 = 7.5 / 2.54 * 72.0;
 
 const TYPES: &str = "column|columnStacked|bar|barStacked|line|area|pie|doughnut|scatter";
-const DATA: &str = r#"{"categories": [string], "series": [{"name": string, "values": [number|null]}]}"#;
+const DATA: &str =
+    r#"{"categories": [string], "series": [{"name": string, "values": [number|null], "color"?: "RRGGBB"|null, "pointColors"?: ["RRGGBB"|null]}]}"#;
+const COLOR: &str = r##"a colour: "RRGGBB", "#RRGGBB" or [r, g, b]; null or "auto" for the theme's"##;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("insert.chart", "Chart", "Insert › Illustrations", insert).params(
-            r#"{"type"?: "column|columnStacked|bar|barStacked|line|area|pie|doughnut|scatter", "data"?: {"categories": [string], "series": [{"name": string, "values": [number|null]}]}, "title"?: string, "legend"?: "right|left|top|bottom|none", "dataLabels"?: bool, "width"?: pt, "height"?: pt} (no params: the chart type picker)"#,
+            r#"{"type"?: "column|columnStacked|bar|barStacked|line|area|pie|doughnut|scatter", "data"?: {"categories": [string], "series": [{"name": string, "values": [number|null], "color"?: "RRGGBB"|null, "pointColors"?: ["RRGGBB"|null]}]}, "title"?: string, "legend"?: "right|left|top|bottom|none", "dataLabels"?: bool, "width"?: pt, "height"?: pt} (no params: the chart type picker; a series without a colour, or a pie/doughnut slice without one, takes the theme's)"#,
         ),
         CommandSpec::new("chart.type", "Change Chart Type", "Chart Design › Type", |s, v| {
             let kind = chart_type(v)?.ok_or_else(|| CmdError::Params(format!("`type` is required: {TYPES}")))?;
@@ -52,13 +54,35 @@ pub fn specs() -> Vec<CommandSpec> {
                     c.categories = cats.clone();
                 }
                 if let Some(series) = &series {
-                    c.series = series.clone();
+                    // A series given without colours keeps those of the series it replaces.
+                    let old = std::mem::take(&mut c.series);
+                    c.series = series
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (new, given))| {
+                            let mut new = new.clone();
+                            if let Some(was) = old.get(i) {
+                                if !given.color {
+                                    new.color = was.color;
+                                }
+                                if !given.points {
+                                    new.point_colors = was.point_colors.clone();
+                                }
+                            }
+                            new
+                        })
+                        .collect();
                 }
                 Ok(())
             })
         })
-        .params(r#"{"data": {"categories"?: [string], "series"?: [{"name": string, "values": [number|null]}]}}"#)
+        .params(r#"{"data": {"categories"?: [string], "series"?: [{"name": string, "values": [number|null], "color"?: "RRGGBB"|null, "pointColors"?: ["RRGGBB"|null]}]}} (a series without `color`/`pointColors` keeps the colours of the series it replaces)"#)
         .when(has_chart),
+        CommandSpec::new("chart.colors", "Change Colors", "Chart Design › Chart Styles", colors)
+            .params(
+                r#"{"series"?: ["RRGGBB"|null], "points"?: ["RRGGBB"|null], "index"?: n, "point"?: n, "color"?: "RRGGBB"|null} (`series`: every series' colour in order; `points`: the slices of a pie or doughnut (series `index`, else the first); `index` + `color`: one series; `point` + `color`: one slice; null or "auto": the theme's; no params: every colour back to the theme's)"#,
+            )
+            .when(has_chart),
         CommandSpec::new("chart.title", "Chart Title", "Chart Design › Chart Layouts › Add Chart Element", |s, v| {
             let text = match v.get("text") {
                 Some(Value::String(t)) => Some(Some(t.clone())),
@@ -107,6 +131,91 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// Chart Design › Change Colors: set or clear series and slice colours.
+fn colors(s: &mut Session, v: &Value) -> CmdResult {
+    let list = |key: &str| -> Result<Option<Vec<Option<Rgb>>>, CmdError> {
+        match v.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Array(a)) => a.iter().take(MAX_POINTS).map(|c| color(c, key)).collect::<Result<Vec<_>, _>>().map(Some),
+            Some(_) => Err(CmdError::Params(format!("`{key}`: an array, each {COLOR}"))),
+        }
+    };
+    let series = list("series")?;
+    let points = list("points")?;
+    let index = index_of(v, "index")?;
+    let point = index_of(v, "point")?;
+    let one = match v.get("color") {
+        None => None,
+        Some(c) => Some(color(c, "color")?),
+    };
+    if one.is_some() && index.is_none() && point.is_none() {
+        return Err(CmdError::Params("`color` needs `index` (a series) or `point` (a slice)".into()));
+    }
+    if one.is_none() && (point.is_some() || (index.is_some() && points.is_none())) {
+        return Err(CmdError::Params(format!("`color` is required with `index` or `point`: {COLOR}")));
+    }
+    let nothing = series.is_none() && points.is_none() && one.is_none();
+    edit(s, move |c| {
+        if nothing {
+            for s in &mut c.series {
+                s.color = None;
+                s.point_colors.clear();
+            }
+            return Ok(());
+        }
+        let n = c.series.len();
+        let range = |i: usize, what: &str, len: usize| {
+            if i < len { Ok(i) } else { Err(CmdError::Params(format!("`{what}` {i}: the chart has {len}"))) }
+        };
+        if let Some(list) = &series {
+            for (s, col) in c.series.iter_mut().zip(list.iter().chain(std::iter::repeat(&None))) {
+                s.color = *col;
+            }
+        }
+        if points.is_none() && one.is_none() {
+            return Ok(());
+        }
+        let j = range(index.unwrap_or(0), "index", n)?;
+        let points_n = c.points();
+        let target = c.series.get_mut(j).ok_or_else(|| CmdError::Params("the chart has no series".into()))?;
+        if let Some(list) = &points {
+            target.point_colors = list.iter().take(points_n).copied().collect();
+        }
+        if let Some(col) = one {
+            match point {
+                Some(p) => {
+                    let p = range(p, "point", points_n)?;
+                    if target.point_colors.len() <= p {
+                        target.point_colors.resize(p + 1, None);
+                    }
+                    if let Some(slot) = target.point_colors.get_mut(p) {
+                        *slot = col;
+                    }
+                }
+                None => target.color = col,
+            }
+        }
+        Ok(())
+    })
+}
+
+/// A colour param: `RRGGBB`, `#RRGGBB` or `[r, g, b]`; null or `auto` is none (the theme's).
+fn color(v: &Value, key: &str) -> Result<Option<Rgb>, CmdError> {
+    match v {
+        Value::Null => Ok(None),
+        Value::String(t) if t.trim().eq_ignore_ascii_case("auto") || t.trim().eq_ignore_ascii_case("automatic") => Ok(None),
+        other => serde_json::from_value::<Rgb>(other.clone()).map(Some).map_err(|_| CmdError::Params(format!("`{key}`: {COLOR}"))),
+    }
+}
+
+/// A non-negative index param, if given.
+fn index_of(v: &Value, key: &str) -> Result<Option<usize>, CmdError> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(n) => n.as_u64().and_then(|n| usize::try_from(n).ok()).map(Some).ok_or_else(|| CmdError::Params(format!("`{key}`: a number from 0"))),
+    }
+}
+
 /// The selected chart's model, when it has one.
 pub fn selected_chart(s: &Session) -> Option<Arc<ChartSpec>> {
     match selected(s) {
@@ -152,7 +261,7 @@ fn insert(s: &mut Session, v: &Value) -> CmdResult {
     let mut spec = ChartSpec::sample(kind);
     if let Some(d) = v.get("data") {
         spec.categories = d.get("categories").map(categories).transpose()?.unwrap_or_default();
-        spec.series = d.get("series").map(series_list).transpose()?.unwrap_or_default();
+        spec.series = d.get("series").map(series_list).transpose()?.unwrap_or_default().into_iter().map(|(s, _)| s).collect();
         if spec.series.is_empty() {
             return Err(CmdError::Params(format!("`data.series` needs at least one series: {DATA}")));
         }
@@ -220,8 +329,16 @@ fn cell_text(v: &Value) -> String {
     }
 }
 
-/// Series from JSON: `[{"name", "values": [number|null|numeric string]}]`.
-fn series_list(v: &Value) -> Result<Vec<ChartSeries>, CmdError> {
+/// Which colours a series' params gave.
+#[derive(Clone, Copy, Debug, Default)]
+struct Given {
+    color: bool,
+    points: bool,
+}
+
+/// Series from JSON: `[{"name", "values": [number|null|numeric string], "color"?, "pointColors"?}]`,
+/// each with which colours it gave.
+fn series_list(v: &Value) -> Result<Vec<(ChartSeries, Given)>, CmdError> {
     let a = v.as_array().ok_or_else(|| CmdError::Params(format!("`series`: {DATA}")))?;
     a.iter()
         .take(MAX_SERIES)
@@ -232,7 +349,17 @@ fn series_list(v: &Value) -> Result<Vec<ChartSeries>, CmdError> {
                 None | Some(Value::Null) => Vec::new(),
                 Some(_) => return Err(CmdError::Params("`values`: an array of numbers (null for none)".into())),
             };
-            Ok(ChartSeries { name, values })
+            let mut out = ChartSeries::new(name, values);
+            let given = Given { color: s.get("color").is_some(), points: s.get("pointColors").is_some() };
+            if let Some(c) = s.get("color") {
+                out.color = color(c, "color")?;
+            }
+            match s.get("pointColors") {
+                None | Some(Value::Null) => {}
+                Some(Value::Array(a)) => out.point_colors = a.iter().take(MAX_POINTS).map(|c| color(c, "pointColors")).collect::<Result<_, _>>()?,
+                Some(_) => return Err(CmdError::Params(format!("`pointColors`: an array, each {COLOR}"))),
+            }
+            Ok((out, given))
         })
         .collect()
 }

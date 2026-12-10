@@ -48,6 +48,8 @@ pub mod rt {
     pub const CUSTOM_XML: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";
     pub const GLOSSARY: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/glossaryDocument";
     pub const AF_CHUNK: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk";
+    /// An embedded package (a chart's workbook, named by its `c:externalData`).
+    pub const PACKAGE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package";
 }
 
 /// Content type of a glossary document part (ECMA-376 Part 1 §11.3.8).

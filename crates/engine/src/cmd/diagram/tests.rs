@@ -188,9 +188,11 @@ fn saved_as_word_a_diagram_is_a_picture_with_its_source_and_opens_as_a_diagram_a
         .filter_map(|o| if let InlineObject::Image { media, alt, .. } = o { Some((media.clone(), alt.clone())) } else { None })
         .collect();
     assert_eq!(pics.len(), 1);
-    assert!(pics[0].1.starts_with(wordcraft_doc::mermaid::PICTURE_MARK));
+    // The description is the alternative text only (none here); the source is in the picture.
+    assert_eq!(pics[0].1, "");
     let png = doc.media.get(&pics[0].0).unwrap();
     assert!(png.starts_with(b"\x89PNG"), "a PNG picture");
+    assert_eq!(wordcraft_doc::mermaid::source_from_png(png).as_deref(), Some("flowchart LR\nA[Save] --> B[Open]"));
     // PDF draws it as it is.
     assert!(crate::io::save_bytes("a.pdf", &s.doc).unwrap().starts_with(b"%PDF"));
 }
@@ -235,6 +237,133 @@ fn reading_a_diagrams_source_changes_nothing() {
     run(&mut s, "diagram.source", json!({"index": 0}));
     run(&mut s, "diagram.list", json!({}));
     assert_eq!((s.sel.clone(), s.undo_depth()), (sel, steps));
+}
+
+/// The files of a zip package.
+fn unzip(bytes: &[u8]) -> std::collections::BTreeMap<String, Vec<u8>> {
+    use std::io::Read;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    (0..z.len())
+        .map(|i| {
+            let mut f = z.by_index(i).unwrap();
+            let mut b = Vec::new();
+            f.read_to_end(&mut b).unwrap();
+            (f.name().to_string(), b)
+        })
+        .collect()
+}
+
+fn zip(files: &std::collections::BTreeMap<String, Vec<u8>>) -> Vec<u8> {
+    use std::io::Write;
+    let mut zw = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, bytes) in files {
+        zw.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).unwrap();
+        zw.write_all(bytes).unwrap();
+    }
+    zw.finish().unwrap().into_inner()
+}
+
+/// The pictures' descriptions in a Word document's `document.xml`, all set to `to` (`None`:
+/// removed, as Mark as Decorative and clearing the alt text leave them), and the document with them.
+fn with_descriptions(docx: &[u8], to: Option<&str>) -> Vec<u8> {
+    let mut files = unzip(docx);
+    let xml = String::from_utf8(files.get("word/document.xml").unwrap().clone()).unwrap();
+    let mut out = String::new();
+    let mut rest = xml.as_str();
+    let mut n = 0;
+    while let Some(at) = rest.find(" descr=\"") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 8..];
+        let end = after.find('"').unwrap();
+        if let Some(t) = to {
+            out.push_str(&format!(" descr=\"{t}\""));
+        }
+        rest = &after[end + 1..];
+        n += 1;
+    }
+    out.push_str(rest);
+    assert!(n > 0, "the picture has a description to change");
+    files.insert("word/document.xml".into(), out.into_bytes());
+    zip(&files)
+}
+
+#[test]
+fn a_diagram_whose_description_was_changed_or_cleared_still_opens_as_a_diagram() {
+    let src = "flowchart LR\nA[Draft] --> B[Review]";
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    run(&mut s, "insert.diagram", json!({"source": src}));
+    let at = |off| wordcraft_doc::Pos { story: wordcraft_doc::StoryRef::Body, path: wordcraft_doc::Path(vec![0]), off };
+    let para = s.doc.para_mut(wordcraft_doc::StoryRef::Body, &at(0).path).unwrap();
+    if let Some(InlineObject::Graphic { alt, .. }) = para.object_at_mut(0) {
+        *alt = "How a draft is reviewed".into();
+    }
+    let saved = crate::io::save_bytes("a.docx", &s.doc).unwrap();
+    for (to, alt) in [(None, ""), (Some(""), ""), (Some("A new description"), "A new description")] {
+        let back = crate::io::open_bytes("a.docx", &with_descriptions(&saved, to)).unwrap();
+        let t = Session::new(back);
+        assert_eq!(diagrams(&t).first().map(|d| d.0.as_str()), Some(src), "description {to:?}: a diagram again");
+        let alts: Vec<&str> = t
+            .doc
+            .body
+            .iter()
+            .filter_map(|b| b.as_para())
+            .flat_map(|p| p.objects.iter())
+            .filter_map(|o| match o {
+                InlineObject::Graphic { alt, .. } => Some(alt.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(alts, [alt], "description {to:?}: its alternative text");
+        assert!(t.doc.media.is_empty(), "no stand-in picture is left");
+    }
+    // Saved, the description is the alternative text alone.
+    let xml = String::from_utf8(unzip(&saved).remove("word/document.xml").unwrap()).unwrap();
+    assert!(xml.contains(r#"descr="How a draft is reviewed""#) && !xml.contains("wordcraft:mermaid"), "{xml}");
+}
+
+#[test]
+fn a_file_saved_with_the_source_in_the_description_still_opens_as_a_diagram() {
+    // Files saved before the source went into the picture: a plain picture whose description
+    // holds the marker, the alternative text and the source.
+    let src = "graph TD\nOld --> File";
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    run(&mut s, "insert.diagram", json!({"source": src}));
+    let mut old = crate::cmd::diagram::as_pictures(&s.doc).unwrap();
+    for png in old.media.values_mut() {
+        // A picture without the source in it.
+        let plain = std::sync::Arc::make_mut(png);
+        assert!(wordcraft_doc::mermaid::source_from_png(plain).is_some());
+        *plain = strip_text_chunks(plain);
+        assert!(wordcraft_doc::mermaid::source_from_png(plain).is_none());
+    }
+    old.objects_mut(&|o| matches!(o, InlineObject::Image { .. }), &mut |o| {
+        if let InlineObject::Image { alt, .. } = o {
+            *alt = wordcraft_doc::mermaid::picture_description(src, "Old alt");
+        }
+    });
+    let bytes = wordcraft_docx::write(&old).unwrap();
+    let t = Session::new(crate::io::open_bytes("a.docx", &bytes).unwrap());
+    assert_eq!(diagrams(&t).first().map(|d| d.0.as_str()), Some(src));
+    let alt = t.doc.body.iter().filter_map(|b| b.as_para()).flat_map(|p| p.objects.iter()).find_map(|o| match o {
+        InlineObject::Graphic { alt, .. } => Some(alt.clone()),
+        _ => None,
+    });
+    assert_eq!(alt.as_deref(), Some("Old alt"));
+}
+
+/// `png` without its `iTXt` chunks.
+fn strip_text_chunks(png: &[u8]) -> Vec<u8> {
+    let mut out = png[..8].to_vec();
+    let mut at = 8;
+    while at + 12 <= png.len() {
+        let len = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+        let end = at + 12 + len;
+        if &png[at + 4..at + 8] != b"iTXt" {
+            out.extend_from_slice(&png[at..end]);
+        }
+        at = end;
+    }
+    out
 }
 
 #[test]

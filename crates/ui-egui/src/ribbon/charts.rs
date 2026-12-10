@@ -86,8 +86,8 @@ pub(super) fn smart_art_design(app: &mut WordApp, ui: &mut Ui) {
     graphic_size(ui, app);
 }
 
-/// Chart Design: the selected chart's elements (title, legend, data labels), its data and type,
-/// and its size.
+/// Chart Design: the selected chart's elements (title, legend, data labels), its colours, its data
+/// and type, and its size.
 pub(super) fn chart_design(app: &mut WordApp, ui: &mut Ui) {
     let Some(chart) = wordcraft_engine::cmd::chart::selected_chart(&app.session) else { return };
     group(ui, "Chart Layouts", None, app, |ui, app| {
@@ -112,6 +112,11 @@ pub(super) fn chart_design(app: &mut WordApp, ui: &mut Ui) {
             mi_check(ui, app, "Show", chart.data_labels, "chart.dataLabels", json!({"on": true}));
         });
     });
+    group(ui, "Chart Styles", None, app, |ui, app| {
+        menu_button(ui, app, crate::widgets::MenuButtonOptions::new("chartColors", Some("Change\nColors"), "Change Colors", true, ""), |ui, app| {
+            chart_colors(ui, app, &chart);
+        });
+    });
     group(ui, "Data", None, app, |ui, app| {
         big(ui, app, "chartData", "Edit\nData", "chart.editData", json!({}), false);
     });
@@ -119,4 +124,63 @@ pub(super) fn chart_design(app: &mut WordApp, ui: &mut Ui) {
         big(ui, app, "changeChartType", "Change\nChart Type", "chart.type", json!({}), false);
     });
     graphic_size(ui, app);
+}
+
+/// Chart Design › Change Colors: a colour for each series (each slice of a pie or doughnut), picked
+/// from the theme and standard colours or Automatic (the theme's), and every colour back to the
+/// theme's. Each pick runs `chart.colors`.
+fn chart_colors(ui: &mut Ui, app: &mut WordApp, chart: &wordcraft_doc::chart::ChartSpec) {
+    let theme = app.session.doc.settings.theme_colors.clone();
+    let accents: Vec<wordcraft_doc::Rgb> = theme.iter().skip(4).take(6).copied().collect();
+    let accent = |i: usize| accents.get(i % accents.len().max(1)).copied().unwrap_or(wordcraft_doc::Rgb::BLACK);
+    // (label, its colour, the colour it is drawn in, the params naming it)
+    let rows: Vec<(String, Option<wordcraft_doc::Rgb>, wordcraft_doc::Rgb, serde_json::Value)> = if chart.kind.is_round() {
+        let first = chart.series.first();
+        chart
+            .categories
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let set = first.and_then(|s| s.point_color(i));
+                let label = if c.is_empty() { (i + 1).to_string() } else { c.clone() };
+                (label, set, set.unwrap_or_else(|| accent(i)), json!({"point": i}))
+            })
+            .collect()
+    } else {
+        chart
+            .series
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let label = if s.name.is_empty() { (i + 1).to_string() } else { s.name.clone() };
+                (label, s.color, s.color.unwrap_or_else(|| accent(i)), json!({"index": i}))
+            })
+            .collect()
+    };
+    for (label, set, shown, target) in rows.into_iter().take(64) {
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            ui.painter().rect_filled(r, 2.0, crate::theme::c32(shown));
+            ui.menu_button(label, |ui| {
+                let mut params = target.clone();
+                let auto = ui.add(egui::Button::new(tl!("Automatic")).selected(set.is_none()).min_size(vec2(180.0, 22.0)));
+                let picked = if auto.clicked() {
+                    Some(serde_json::Value::Null)
+                } else {
+                    crate::widgets::color_grid(ui, &theme).map(serde_json::Value::String)
+                };
+                if let (Some(c), Some(obj)) = (picked, params.as_object_mut()) {
+                    obj.insert("color".into(), c);
+                    crate::widgets::run_from_ribbon(app, "chart.colors", params);
+                    ui.close();
+                }
+            });
+        });
+    }
+    ui.separator();
+    let custom = chart.has_colors();
+    if ui.add_enabled(custom, egui::Button::new(tl!("Use Theme Colors")).min_size(vec2(200.0, 22.0))).clicked() {
+        crate::widgets::run_from_ribbon(app, "chart.colors", json!({}));
+        ui.close();
+    }
 }

@@ -453,13 +453,20 @@ impl super::Writer<'_> {
     /// related from the story part through `rels`.
     pub(super) fn chart_graphic(&mut self, spec: &wordcraft_doc::chart::ChartSpec, rels: &mut PartRels) -> String {
         let name = self.embeds.fresh("word/charts/chart", ".xml");
-        let (xml, cut) = crate::chart_spec::chart_part(spec);
-        if cut && !self.embeds.chart_cut {
+        let part = crate::chart_spec::chart_part(spec);
+        if part.cut && !self.embeds.chart_cut {
             self.embeds.chart_cut = true;
             log::warn!("docx: a chart has more series or points than a chart part holds; the rest are left out of the file");
         }
-        let bytes = xml.into_bytes();
-        self.embeds.parts.push((name.clone(), bytes, crate::chart_spec::CHART_CT.to_string(), PartRels::default()));
+        // Its workbook, so a program that edits chart data in a spreadsheet can edit it.
+        let mut chart_rels = PartRels::default();
+        if let Some(book) = part.workbook {
+            let book_name = self.embeds.fresh("word/embeddings/chartData", ".xlsx");
+            // The part's first relationship: `WORKBOOK_REL`, the id the part names it by.
+            chart_rels.add(crate::package::rt::PACKAGE, &relative(&name, &book_name), false);
+            self.embeds.parts.push((book_name, book, crate::chart_workbook::XLSX_CT.to_string(), PartRels::default()));
+        }
+        self.embeds.parts.push((name.clone(), part.xml.into_bytes(), crate::chart_spec::CHART_CT.to_string(), chart_rels));
         let id = rels.add(crate::package::rt::CHART, &relative(STORY_PART, &name), false);
         let mut w = xml::W::default();
         w.open("a:graphic", &[("xmlns:a", "http://schemas.openxmlformats.org/drawingml/2006/main")]);
@@ -884,7 +891,7 @@ mod tests {
             let spec = ChartSpec {
                 kind: ChartType::Column,
                 categories: vec!["a".into(), "b".into()],
-                series: (0..series).map(|i| ChartSeries { name: format!("S{i}"), values: vec![Some(1.0); 2] }).collect(),
+                series: (0..series).map(|i| ChartSeries::new(format!("S{i}"), vec![Some(1.0); 2])).collect(),
                 title: None,
                 legend: None,
                 data_labels: false,

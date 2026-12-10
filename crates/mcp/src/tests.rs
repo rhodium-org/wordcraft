@@ -454,6 +454,20 @@ fn invalid_utf8_does_not_change_arguments_or_stop_later_requests() {
 }
 
 #[test]
+fn an_agent_colours_a_chart_through_its_commands() {
+    // Charts are reached through `execute` (their commands and params are in `list_commands`).
+    let mut s = Server::new(Box::new(Headless::default()));
+    tool(&mut s, "new_document", json!({}));
+    let data = json!({"categories": ["A", "B"], "series": [{"name": "X", "values": [1, 2], "color": "336699"}]});
+    let out = tool(&mut s, "execute", json!({"command": "insert.chart", "params": {"type": "column", "data": data}}));
+    assert_eq!(out["chart"]["series"][0]["color"], json!([0x33, 0x66, 0x99]), "{out}");
+    let out = tool(&mut s, "execute", json!({"command": "chart.colors", "params": {"index": 0, "color": "#C00000"}}));
+    assert_eq!(out["chart"]["series"][0]["color"], json!([0xC0, 0, 0]), "{out}");
+    let listed = tool(&mut s, "list_commands", json!({}));
+    assert!(listed.to_string().contains("chart.colors"), "listed for agents");
+}
+
+#[test]
 fn an_agent_draws_a_diagram_and_changes_it() {
     let mut s = Server::new(Box::new(Headless::default()));
     tool(&mut s, "new_document", json!({}));

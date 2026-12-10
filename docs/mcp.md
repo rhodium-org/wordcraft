@@ -1,6 +1,6 @@
 # MCP server
 
-> **Last updated:** 2026-12-09 · Diagram tools: `insert_diagram`, `diagram_source` and `set_diagram_source` (Mermaid source).
+> **Last updated:** 2026-12-09 · Diagram tools: `insert_diagram`, `diagram_source` and `set_diagram_source` (Mermaid source). Charts through `execute`: `insert.chart` takes a `color` and `pointColors` per series, and `chart.colors` changes them.
 
 WordCraft speaks the [Model Context Protocol](https://modelcontextprotocol.io) over stdio, so
 Claude and other agents can write and edit documents.

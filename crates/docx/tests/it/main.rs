@@ -4,6 +4,7 @@ mod bidi_runs;
 mod border_lines;
 mod cell_margin_inheritance;
 mod char_units;
+mod chart_workbook;
 mod citations;
 mod comment_save_cost;
 mod complex_script_inheritance;
