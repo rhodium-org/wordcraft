@@ -614,4 +614,30 @@ mod tests {
         drain_read(&mut a);
         assert_eq!(first_para(&a), "minemine");
     }
+
+    /// Web: a script's Paste (`window.wordcraft.execute`, the control channel) reads the clipboard
+    /// as the ribbon's does, and a script's Share goes to the host page as the button's does.
+    #[test]
+    fn a_scripts_paste_and_share_behave_as_the_buttons() {
+        let (mut a, page, reads) = reading_app();
+        assert_eq!(a.execute("edit.paste", json!({})).unwrap(), json!({"pending": "clipboard"}));
+        assert_eq!(reads.get(), 1);
+        page.lock().unwrap().read_done(Ok(ClipboardRead { text: Some("bold".into()), html: Some("<b>bold</b>".into()), png: None }));
+        drain_read(&mut a);
+        assert_eq!(first_para(&a), "bold");
+        assert!(bold_at(&a, 0));
+        // A script's text needs no read.
+        a.execute("edit.paste", json!({"text": "!"})).unwrap();
+        assert_eq!(reads.get(), 1);
+
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let n = asked.clone();
+        a.services.host_share = Some(Box::new(move || {
+            n.set(n.get() + 1);
+            true
+        }));
+        assert_eq!(a.execute("file.share", json!({})).unwrap(), json!({"shared": "host"}));
+        assert_eq!(asked.get(), 1);
+        assert!(a.session.ui_requests.is_empty(), "nothing opens here");
+    }
 }
