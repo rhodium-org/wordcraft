@@ -104,6 +104,13 @@ pub fn tool_definitions() -> Value {
             false
         ),
         tool(
+            "insert_code_block",
+            "Insert code block",
+            "Insert a code block at the caret: each line of `code` a paragraph of its own in the Code style (monospace, shaded), leading spaces and tabs kept exactly. `language` (rust, python, json, sql, bash, typescript, javascript, or any short id; omit for none) draws keywords, strings, comments and numbers in colours on the page; the colours are never saved as formatting. Change a block's language later with execute code.language {language} while the caret is in it; Enter on its empty last line leaves the block.",
+            with_doc(obj(json!({"code": s("The lines, separated by \\n"), "language": s("Language id, e.g. rust")}), &["code"])),
+            false
+        ),
+        tool(
             "diagram_source",
             "Read diagrams",
             "The Mermaid source of the document's diagrams: every one, in reading order (index, source, type, error), or with `index` just that one.",
@@ -304,6 +311,16 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
                 wrap(exec(b, "insert.diagram", params, doc))
             }
             None => ToolResult::error("missing `source`: Mermaid source"),
+        },
+        "insert_code_block" => match a.get("code") {
+            Some(code) => {
+                let mut params = json!({"text": code});
+                if let Some(l) = a.get("language").filter(|l| !l.is_null()) {
+                    params["language"] = l.clone();
+                }
+                wrap(exec(b, "insert.codeBlock", params, doc))
+            }
+            None => ToolResult::error("missing `code`: the lines of the block"),
         },
         "diagram_source" => match a.get("index").filter(|i| !i.is_null()) {
             Some(i) => wrap(exec(b, "diagram.source", json!({"index": i}), doc)),

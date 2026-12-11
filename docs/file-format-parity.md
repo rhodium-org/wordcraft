@@ -1,5 +1,6 @@
 # File-format parity with Microsoft Word
 
+> **2026-12-11:** Code blocks save to .docx as one paragraph per line in a `Code` style; a block's language goes into a paragraph style of its own, `Code (rust)` based on `Code`, which reading folds back into `Code` plus the language (a style is what Word keeps, name and all, when it saves the file again; `w:lang` wants a BCP 47 tag and has no room for `rust`). Markdown fences keep the language in their info string. Syntax colours are drawn only, never saved.
 > **2026-12-09:** Charts WordCraft makes save a workbook of their data and their colours; a diagram saved for Word keeps its Mermaid source inside its picture (a PNG `iTXt` chunk), with only its alternative text in the picture's description.
 > **2026-11-08:** `wordcraft-cli convert --strict` refuses a PDF or PNG that would draw an empty box for a character or leave out a picture, including those a DOCX names outside the file or not at all (#6005); never fetched.
 > **2026-11-05:** A Word template opened from the file manager starts a new document based on it, and is never saved over (#3433).

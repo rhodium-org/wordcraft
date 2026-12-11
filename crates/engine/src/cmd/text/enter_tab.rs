@@ -104,6 +104,14 @@ pub(super) fn insert_paragraphs(s: &mut Session, text: &str) -> CmdResult {
 /// (typed paragraphs, one undo step for all) no extra snapshot is taken.
 fn enter(s: &mut Session, undo_step: bool) -> Result<(), CmdError> {
     crate::cmd::controls::prepare_edit(s)?;
+    // In a code block Enter only breaks the line: no AutoFormat, AutoCorrect or `=rand()`.
+    if crate::cmd::code::in_code(s) {
+        let at = delete_selection(s)?;
+        let new = split_para(s, &at)?;
+        s.sel = Selection::caret(new);
+        s.goal_x = None;
+        return Ok(());
+    }
     if let Some(text) = sample_text(s) {
         let end = s.sel.focus.clone();
         s.sel = Selection { anchor: Pos { off: 0, ..end.clone() }, focus: end };
@@ -197,6 +205,10 @@ pub(super) fn tab(s: &mut Session, _: &Value) -> CmdResult {
         });
         s.sel = Selection { anchor: start.clone(), focus: end.unwrap_or(start) };
         return sel_result(s);
+    }
+    // In a code block Tab is a tab character: code is indented by its own characters.
+    if crate::cmd::code::in_code(s) {
+        return ins_char(s, '\t');
     }
     let f = s.sel.focus.clone();
     if s.sel.is_collapsed()

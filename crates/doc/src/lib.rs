@@ -16,6 +16,7 @@ pub mod cfb_guard;
 pub mod chart;
 mod cjk_numbers;
 pub mod cluster;
+pub mod code;
 pub mod collate;
 pub mod connector;
 pub mod control;

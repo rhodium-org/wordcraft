@@ -203,6 +203,14 @@ pub(super) fn insert(app: &mut WordApp, ui: &mut Ui) {
             small(ui, app, "dateTime", None, "Date & Time", crate::widgets::ButtonAction::new("ui.dialog", json!({"name": "dateTime"}), false));
             small(ui, app, "object", None, "Object", crate::widgets::ButtonAction::new("insert.object", json!({}), false));
         });
+        stack(ui, |ui| {
+            menu_button(
+                ui,
+                app,
+                crate::widgets::MenuButtonOptions::new("codeBlock", Some("Code Block"), "Code Block", false, "insert.codeBlock"),
+                code_block_items,
+            );
+        });
     });
     group(ui, "Symbols", None, app, |ui, app| {
         crate::equation_tab::insert_button(ui, app);
@@ -238,6 +246,26 @@ pub(super) fn insert(app: &mut WordApp, ui: &mut Ui) {
             mi(ui, app, "More Symbols…", "ui.dialog", json!({"name": "symbol"}));
         });
     });
+}
+
+/// Insert › Code Block's menu: in a code block, its language (the current one checked); elsewhere
+/// a new block in a language, or in none.
+fn code_block_items(ui: &mut Ui, app: &mut WordApp) {
+    let langs = wordcraft_doc::code::LANGUAGES;
+    if wordcraft_engine::cmd::code::in_code(&app.session) {
+        let at = app.session.sel.focus.clone();
+        let current = app.session.doc.para_at(&at).and_then(|p| p.props.code_language.clone());
+        ui.label(tl!("Language"));
+        mi_check(ui, app, "Plain Text", current.is_none(), "code.language", json!({"language": null}));
+        for (id, label) in langs {
+            mi_check(ui, app, label, current.as_deref() == Some(*id), "code.language", json!({"language": id}));
+        }
+    } else {
+        mi(ui, app, "Plain Text", "insert.codeBlock", json!({}));
+        for (id, label) in langs {
+            mi(ui, app, label, "insert.codeBlock", json!({"language": id}));
+        }
+    }
 }
 
 /// What a Drop Cap menu choice sends: the position, and `keep` so each selected paragraph that has

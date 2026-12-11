@@ -12,6 +12,7 @@ use crate::{Session, cmd};
 
 mod bidi;
 mod chart_colors;
+mod code_blocks;
 mod documents;
 mod find_apostrophes;
 mod font_sizes;

@@ -146,7 +146,11 @@ pub(crate) fn read_package(bytes: &[u8], chunks: Option<ChunkImporter>) -> Resul
 /// Read a package whose parts are already unpacked (from a zip, a Flat OPC file or a converted
 /// Word 2003 XML document).
 pub(crate) fn read_opened(pkg: &Package, chunks: Option<ChunkImporter>) -> Result<Document, DocxError> {
-    read_opened_in(pkg, ChunkState::new(chunks)).map(|(doc, ..)| doc)
+    read_opened_in(pkg, ChunkState::new(chunks)).map(|(mut doc, ..)| {
+        // Code lines in a `Code (rust)` style are code lines in `Code` with that language.
+        wordcraft_doc::code::from_language_styles(&mut doc);
+        doc
+    })
 }
 
 /// [`read_opened`] with what chunks may still bring in; also gives the chunks, chunk bytes and

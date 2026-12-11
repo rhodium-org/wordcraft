@@ -667,8 +667,21 @@ pub fn layout_para(p: &Paragraph, env: &ParaEnv) -> ParaLayout {
     let mut sh = Shaped::new(b, env.eq_number);
     let mark_rc = cx.res.char(&p.mark);
     let mark_style = sh.b.style(&mark_rc, None, false);
+    // A code line in a language: its keywords, strings, comments and numbers drawn in their
+    // colours, without changing the document (text in a colour of its own keeps it).
+    let code = wordcraft_doc::code::language_of(&doc.styles, &p.props).map(|l| wordcraft_doc::code::spans(l, &p.text)).filter(|s| !s.is_empty());
     for (range, props) in p.run_ranges() {
-        sh.run(&cx, range, props);
+        match &code {
+            Some(spans) if props.color.is_none() => {
+                for (piece, token) in code_pieces(range, spans) {
+                    match token {
+                        Some(t) => sh.run(&cx, piece, &CharProps { color: Some(t.text_color()), ..props.clone() }),
+                        None => sh.run(&cx, piece, props),
+                    }
+                }
+            }
+            _ => sh.run(&cx, range, props),
+        }
     }
     if rp.snap_to_grid {
         snap_chars(&mut sh.b, &p.text, &env.grid);
@@ -726,6 +739,27 @@ pub fn layout_para(p: &Paragraph, env: &ParaEnv) -> ParaLayout {
         collapse(&mut pl);
     }
     pl
+}
+
+/// `range` cut where the coloured `spans` of a code line start and end, each piece with its token.
+fn code_pieces(
+    range: std::ops::Range<usize>,
+    spans: &[(std::ops::Range<usize>, wordcraft_doc::code::Token)],
+) -> Vec<(std::ops::Range<usize>, Option<wordcraft_doc::code::Token>)> {
+    let mut out = Vec::new();
+    let mut at = range.start;
+    for (span, token) in spans.iter().filter(|(s, _)| s.end > range.start && s.start < range.end) {
+        let (from, to) = (span.start.max(range.start), span.end.min(range.end));
+        if from > at {
+            out.push((at..from, None));
+        }
+        out.push((from..to, Some(*token)));
+        at = to;
+    }
+    if at < range.end || out.is_empty() {
+        out.push((at..range.end, None));
+    }
+    out
 }
 
 /// Neither ordinary nor hyphenated wrapping may split a drawing group inside a grapheme.

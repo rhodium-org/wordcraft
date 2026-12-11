@@ -1,10 +1,10 @@
 use super::{Align, Arc, InlineObject, OBJ, REPORTED, Rgb, RubyAlign, VAlign, ruby_raise};
 
 /// Font used for code spans and code blocks.
-pub const MONO_FONT: &str = "Courier New";
+pub const MONO_FONT: &str = wordcraft_doc::code::MONO_FONT;
 
 /// Style id of code-block paragraphs.
-pub const CODE_STYLE: &str = "Code";
+pub const CODE_STYLE: &str = wordcraft_doc::code::CODE_STYLE;
 
 /// Nesting limit for tables in tables (hostile input).
 pub const MAX_DEPTH: usize = 8;
@@ -709,6 +709,8 @@ pub struct Para {
     pub index: Option<Box<(std::sync::Arc<str>, usize)>>,
     /// The group of paragraphs its markup kept as read belongs to (see [`Group`]).
     pub group: Option<Box<Group>>,
+    /// A code line's language ([`wordcraft_doc::code`]): Markdown's fence info string.
+    pub code_lang: Option<String>,
 }
 
 /// Paragraphs whose markup kept as read ties them together (a comment from one to another, a
