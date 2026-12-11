@@ -105,6 +105,12 @@ pub struct Services {
     /// With it, a Paste that can't read the clipboard (the ribbon, a menu) pastes WordCraft's own
     /// copy only while it is current, and otherwise says to press Ctrl+V.
     pub page_clipboard: Option<crate::system_clipboard::SharedPageClipboard>,
+    /// Web: start reading the system clipboard (`navigator.clipboard.read()`) for a Paste that has
+    /// no paste event's text (the ribbon, a menu, a touch screen). The host answers through
+    /// [`crate::system_clipboard::PageClipboard::read_done`] and wakes the app, which then runs the
+    /// paste. Called in the pass of the click or key that asked, so the browser's user activation
+    /// covers it.
+    pub read_clipboard: Option<Box<dyn Fn()>>,
     /// Desktop: the RTF on the system clipboard, where the platform offers it (#687).
     pub clipboard_rtf: Option<Box<dyn Fn() -> Option<String>>>,
     /// Desktop: the names of the formats on the system clipboard (MIME types, Windows format

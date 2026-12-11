@@ -14,6 +14,7 @@ const DOC_EXTS: &[&str] =
     &["docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott", "fodt", "rtf", "txt", "md", "html", "htm", "mht", "mhtml", "tex", "json", "xml"];
 const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "wmf", "emf"];
 const RECIPIENT_EXTS: &[&str] = wordcraft_engine::cmd::mailings::RECIPIENT_EXTENSIONS;
+mod clipboard;
 mod font_store;
 const CANVAS_ID: &str = "wordcraft_canvas";
 const LOADING_ID: &str = "wordcraft_loading";
@@ -86,6 +87,12 @@ pub fn start() {
                     if let Err(e) = listen_for_clipboard(page_clipboard.clone()) {
                         log::error!("pasting formatted text is unavailable: {e}");
                     }
+                    // The ribbon's Paste reads the clipboard; Copy and Cut put their HTML on it.
+                    let (page, ctx) = (page_clipboard.clone(), cc.egui_ctx.clone());
+                    app.services.read_clipboard = Some(Box::new(move || clipboard::read(page.clone(), ctx.clone())));
+                    let (copy_messages, ctx) = (messages.clone(), cc.egui_ctx.clone());
+                    app.services.set_clipboard_rich =
+                        Some(Box::new(move |text: &str, html: &str, _rtf: &str, _mathml: &str| clipboard::write(text, html, &copy_messages, &ctx)));
                     app.services.page_clipboard = Some(page_clipboard);
                     app.autosave = false;
                     // Preferences from an earlier visit (#2132), as the desktop app reads `ui.json`.
@@ -286,7 +293,7 @@ fn listen_for_clipboard(page: SharedPageClipboard) -> Result<(), String> {
     window.add_event_listener_with_callback("blur", on_blur.as_ref().unchecked_ref()).map_err(|e| format!("{e:?}"))?;
     // The listeners live as long as the page.
     on_blur.forget();
-    Ok(())
+    clipboard::listen_for_copies(&document)
 }
 
 /// `dirty` is the flag the `beforeunload` guard reads ([`guard_unload`]).
