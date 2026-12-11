@@ -15,6 +15,8 @@
 //! | `document` | app → host | `id`, `name?`, `title`, `open`, `dirty`, `documents` (every open one's id): the document shown, sent when it, its file's name or the open documents change |
 //! | `save-failed` | host → app | `id`, `message?`: the save was not stored; the document stays unsaved |
 //! | `author` | app → host | `name`: the user's name, whenever it changes |
+//! | `share` | host → app | `available`: the host shares the document itself (who may see it, invitations); while it does, Share asks it to |
+//! | `share-request` | app → host | none: the person chose Share (the button or File › Share); nothing opens in the app |
 //! | `caret` | app → host | `caret: {id, off} \| null`, `anchor: {id, off} \| null`: where this person is, as `collab.pull` says it (mesh-spike), whenever it changes, once the host has pulled |
 //!
 //! The crate's `saved {id}` confirms a save. A host that never sends `confirm-saves` sees saves
@@ -27,7 +29,7 @@ use web_sys::js_sys;
 use craft_web_host::{Mode, file_name, message_type};
 
 /// The kinds this module hears from the host.
-pub const INCOMING: [&str; 5] = ["places", "document-place", "autosave", "confirm-saves", "save-failed"];
+pub const INCOMING: [&str; 6] = ["places", "document-place", "autosave", "confirm-saves", "save-failed", "share"];
 
 #[derive(Clone)]
 enum Target {
@@ -138,6 +140,11 @@ impl Ext {
     pub fn post_caret(&self, at: &serde_json::Value) -> Result<(), String> {
         let field = |key: &str| at.get(key).map_or(Ok(JsValue::NULL), from_json);
         self.post("caret", &[("caret", field("caret")?), ("anchor", field("anchor")?)], None)
+    }
+
+    /// `share-request`: the person chose Share; the host shares the document its own way.
+    pub fn post_share_request(&self) -> Result<(), String> {
+        self.post("share-request", &[], None)
     }
 
     /// `open-request`: ask the host for a document from `place` (`key`: one it said lived there).

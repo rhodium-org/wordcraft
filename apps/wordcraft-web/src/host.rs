@@ -40,7 +40,9 @@
 //!   back once, and hears a new one the person gives in File › Options. Several writing one
 //!   document (the mesh-spike branch): `wordcraft:caret {caret, anchor}` says where this person
 //!   is, as `collab.pull` says it, in the pass that moved the caret or the selection, so a host
-//!   tells the others at once instead of at its next pull. A host page shows no
+//!   tells the others at once instead of at its next pull. After `wordcraft:share {available:
+//!   true}` Share (the button, File › Share) sends `wordcraft:share-request` and opens nothing:
+//!   the host shares the document its own way. A host page shows no
 //!   community (Discord) button: the page is the host's.
 //!
 //! In both host modes the host sends the document to edit, so no sample opens, saves are handed
@@ -95,8 +97,9 @@ impl Bridge {
         let places = HostPlaces::default();
         let confirms = Rc::new(Cell::new(false));
         let rewrites = Rc::new(Cell::new(false));
+        let shares = Rc::new(Cell::new(false));
         self.listen(inbox, ctx.clone(), saves.clone());
-        self.listen_ext(&places, &saves, &confirms, &rewrites, ctx);
+        self.listen_ext(&places, &saves, &confirms, &rewrites, &shares, ctx);
         let (bridge, tickets, place) = (self.clone(), saves.clone(), places.clone());
         services.host_save = Some(Box::new(move |name: &str, bytes: &[u8], save_as: bool| {
             // Numbered only for a host that confirms saves: until it answers, the save isn't done.
@@ -123,6 +126,9 @@ impl Bridge {
         let ext = self.ext.clone();
         services.host_open = Some(Box::new(move |place: &str, key: Option<&str>| ext.post_open_request(place, key)));
         services.host_rewrites = Some(Box::new(move || rewrites.get()));
+        // Share goes to a host that shares the document itself; otherwise Share offers Save As.
+        let ext = self.ext.clone();
+        services.host_share = Some(Box::new(move || shares.get() && ext.post_share_request().is_ok()));
         // The crate does not repeat a state it already reported.
         let host = self.host.clone();
         services.on_dirty = Some(Box::new(move |dirty: bool| host.post_dirty(dirty)));
@@ -200,8 +206,16 @@ impl Bridge {
     }
 
     /// Hear the extension messages ([`crate::host_ext`]).
-    fn listen_ext(&self, places: &HostPlaces, saves: &AsyncSaves, confirms: &Rc<Cell<bool>>, rewrites: &Rc<Cell<bool>>, ctx: egui::Context) {
-        let (places, saves, confirms, rewrites) = (places.clone(), saves.clone(), confirms.clone(), rewrites.clone());
+    fn listen_ext(
+        &self,
+        places: &HostPlaces,
+        saves: &AsyncSaves,
+        confirms: &Rc<Cell<bool>>,
+        rewrites: &Rc<Cell<bool>>,
+        shares: &Rc<Cell<bool>>,
+        ctx: egui::Context,
+    ) {
+        let (places, saves, confirms, rewrites, shares) = (places.clone(), saves.clone(), confirms.clone(), rewrites.clone(), shares.clone());
         self.ext.listen(move |kind, message| {
             match kind {
                 "places" => places.set(host_places::places_from(&message)),
@@ -212,6 +226,7 @@ impl Bridge {
                 }
                 "autosave" => rewrites.set(host_places::flag(&message, "available")),
                 "confirm-saves" => confirms.set(host_places::flag(&message, "value")),
+                "share" => shares.set(host_places::flag(&message, "available")),
                 "save-failed" => {
                     if let Some((ticket, outcome)) = host_places::save_failed_from(&message) {
                         saves.finish(ticket, outcome);

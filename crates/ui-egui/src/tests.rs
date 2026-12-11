@@ -8326,3 +8326,28 @@ fn recent_list_edits_work_without_a_document() {
     assert_eq!(a.run("ui.recentRemove", json!({"path": "/tmp/alpha.docx"})).unwrap()["removed"], 1);
     assert_eq!(a.run("ui.recentClear", json!({})).unwrap()["removed"], 0);
 }
+
+/// Web host: Share goes to the hosting page while it says it shares; otherwise Share offers
+/// Save As as before.
+#[test]
+fn share_goes_to_a_host_that_shares() {
+    let shares = std::rc::Rc::new(std::cell::Cell::new(true));
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (s, n) = (shares.clone(), asked.clone());
+    let services = Services {
+        host_share: Some(Box::new(move || {
+            if s.get() {
+                n.set(n.get() + 1);
+            }
+            s.get()
+        })),
+        ..Default::default()
+    };
+    let mut a = WordApp::new(Session::new(wordcraft_doc::Document::new()), services);
+    assert_eq!(a.run("file.share", json!({})).unwrap(), json!({"shared": "host"}));
+    assert_eq!(asked.get(), 1);
+    assert!(a.session.ui_requests.is_empty(), "nothing opens here");
+    shares.set(false);
+    assert!(a.run("file.share", json!({})).unwrap()["hint"].is_string(), "Save As, as before");
+    assert_eq!(asked.get(), 1);
+}
