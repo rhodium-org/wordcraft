@@ -327,6 +327,37 @@ fn the_host_hears_which_document_is_shown() {
     assert!(back.documents.contains(&first.id) && back.documents.contains(&new.id), "both are open: {back:?}");
 }
 
+/// A host page hears which built-in template a new document was started from, so it can start
+/// the same one elsewhere; a blank one names none, and the note stays with its own document.
+#[test]
+fn the_host_hears_which_template_a_new_document_came_from() {
+    let (mut a, _, _, seen) = hosted(true, Rc::new(std::cell::Cell::new(true)));
+    a.report_document();
+    let first = seen.borrow().shown.last().cloned().expect("told at once");
+    assert_eq!(first.template, None, "the first document came from no template");
+
+    // As the File page's template tile does.
+    a.run("file.new", json!({"template": "sample"})).unwrap();
+    a.report_document();
+    let sample = seen.borrow().shown.last().cloned().expect("told of the new document");
+    assert_ne!(sample.id, first.id);
+    assert_eq!(sample.template.as_deref(), Some("sample"));
+
+    a.run("file.new", json!({"template": "blank"})).unwrap();
+    a.report_document();
+    assert_eq!(seen.borrow().shown.last().unwrap().template, None, "a blank document names none");
+    a.execute("file.new", json!({"template": "letter"})).unwrap();
+    a.report_document();
+    assert_eq!(seen.borrow().shown.last().unwrap().template.as_deref(), Some("letter"), "a script's New is told too");
+
+    a.run("view.switchWindows", json!({"id": sample.id})).unwrap();
+    a.report_document();
+    assert_eq!(seen.borrow().shown.last().unwrap().template.as_deref(), Some("sample"), "the note stays with its document");
+    a.run("view.switchWindows", json!({"id": first.id})).unwrap();
+    a.report_document();
+    assert_eq!(seen.borrow().shown.last().unwrap().template, None);
+}
+
 /// A host page shows WordCraft as part of its own product: no community (Discord) button in the
 /// title bar or link in the backstage, while the app outside a host keeps it, as the user set.
 #[test]

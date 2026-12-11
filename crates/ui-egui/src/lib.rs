@@ -795,6 +795,9 @@ pub struct WordApp {
     /// the session's document, no document is open: the window shows no page and only the File
     /// tab, Help and settings work. See [`WordApp::has_document`].
     no_document: Option<u64>,
+    /// The built-in template each document was started from (`file.new`'s `template`), by the
+    /// session's id for it: a host page is told with the document ([`ShownDocument::template`]).
+    templates: std::collections::HashMap<u64, String>,
     /// Comment and reply text typed but not yet written to the document (#1348).
     pub(crate) comment_drafts: panes::CommentDrafts,
     /// The document the window's per-document state belongs to; when the session's active

@@ -170,4 +170,8 @@ pub struct ShownDocument {
     pub dirty: bool,
     /// Every open document's id, this one included: one the host kept that is gone was closed.
     pub documents: Vec<u64>,
+    /// The built-in template it was started from (`file.new`'s `template`: `sample`, `letter`,
+    /// `resume`, `report`); `None` for a blank one, a file, or a personal template. A host that
+    /// keeps one document to a tab starts the same template in the tab it opens for a new one.
+    pub template: Option<String>,
 }
