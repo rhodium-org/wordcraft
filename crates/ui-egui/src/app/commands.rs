@@ -33,6 +33,11 @@ impl WordApp {
         // part of it: saving and exporting go on without it (the refusal stays on the status
         // line), and replacing the document asks Save / Don't Save / Cancel about it.
         let refused = if flushes_comment_drafts(id, &params) { panes::flush_comment_drafts(self).err() } else { None };
+        // A host page that shares the document (who may see it, invitations) is asked to; nothing
+        // opens here.
+        if id == "file.share" && self.services.host_share.as_ref().is_some_and(|share| share()) {
+            return Ok(json!({"shared": "host"}));
+        }
         if id == "file.recover" && params.as_object().is_none_or(|p| p.is_empty()) {
             self.ui.backstage = true;
             self.ui.backstage_page = "recover".into();

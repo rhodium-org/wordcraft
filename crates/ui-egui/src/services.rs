@@ -57,6 +57,10 @@ pub struct Services {
     /// to, a repository), so AutoSave can cover its documents. Without the hook, or while it says
     /// false, the web app's AutoSave stays off as before ([`crate::AutoSaveBlock::Browser`]).
     pub host_rewrites: Option<Box<dyn Fn() -> bool>>,
+    /// Web host: hand Share to the hosting page, which knows who can see the document and how to
+    /// invite them. `true` when it was handed over (the host said it shares, and the request went);
+    /// Share then opens nothing here. `false`, or without the hook: Share offers Save As, as before.
+    pub host_share: Option<Box<dyn Fn() -> bool>>,
     /// Web: told whether the document has unsaved changes after each pass, for the browser's
     /// leave-page guard (`beforeunload` runs between frames and can't ask the app).
     pub on_dirty: Option<Box<dyn Fn(bool)>>,
