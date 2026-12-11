@@ -33,10 +33,8 @@ impl WordApp {
         // part of it: saving and exporting go on without it (the refusal stays on the status
         // line), and replacing the document asks Save / Don't Save / Cancel about it.
         let refused = if flushes_comment_drafts(id, &params) { panes::flush_comment_drafts(self).err() } else { None };
-        // A host page that shares the document (who may see it, invitations) is asked to; nothing
-        // opens here.
-        if id == "file.share" && self.services.host_share.as_ref().is_some_and(|share| share()) {
-            return Ok(json!({"shared": "host"}));
+        if let Some(r) = self.shared_by_host(id) {
+            return r;
         }
         if id == "file.recover" && params.as_object().is_none_or(|p| p.is_empty()) {
             self.ui.backstage = true;
@@ -110,12 +108,29 @@ impl WordApp {
         r
     }
 
+    /// Share handed to a host page that shares the document itself (who may see it, invitations):
+    /// `Some` when it was, and nothing opens here.
+    fn shared_by_host(&mut self, id: &str) -> Option<Result<Value, String>> {
+        (id == "file.share" && self.services.host_share.as_ref().is_some_and(|share| share())).then(|| Ok(json!({"shared": "host"})))
+    }
+
     /// Run a command for a script or an agent (control channel, MCP bridge): never asks first.
     /// UI-level commands (`ui.*`) are handled here, the rest by the engine.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value, String> {
         self.clear_command_targets(id);
         if let Some(error) = self.document_required_error(id) {
             return Err(error);
+        }
+        // A script's Share and Paste behave as the button's: the host page shares the document,
+        // and on the web a Paste with no text reads the clipboard (`{"pending": "clipboard"}`).
+        if let Some(r) = self.shared_by_host(id) {
+            return r;
+        }
+        let mut params = params;
+        if self.services.page_clipboard.is_some()
+            && let Some(r) = system_clipboard::fill(self, id, &mut params)
+        {
+            return r;
         }
         if let Some(r) = self.ui_command(id, &params) {
             return r;

@@ -127,6 +127,12 @@ pub(super) fn dispatch(app: &mut WordApp, key: Key, m: Modifiers) -> bool {
         return true;
     }
     if let Some(spec) = bound {
+        // Web: the browser follows Paste's keys (Mod+V, Shift+Insert) with its paste event, which
+        // pastes; the key itself pastes nothing, or the paste would happen twice. Paste Special's
+        // and Keep Text Only's keys get no paste event, so they read the clipboard themselves.
+        if spec.id == "edit.paste" && app.services.page_clipboard.is_some() {
+            return true;
+        }
         // Option+Shift+- types an em dash on macOS; Word's Alt+Shift+- (Collapse) only works in
         // Outline view, so elsewhere the key stays typing (#1933).
         if m.alt && !crate::widgets::enabled(app, spec.id) {

@@ -1356,3 +1356,23 @@ fn delete_previous_sentence_shortcut_dispatches_and_can_be_reassigned() {
     assert!(!app.session.sel.is_collapsed());
     assert_eq!(app.session.doc.para_at(&app.session.sel.focus).unwrap().text, "First. Second sentence.");
 }
+
+/// Web: Ctrl+V arrives as the key and as the browser's paste event (mesh.10 pasted twice). The
+/// event pastes; the key reads nothing and pastes nothing.
+#[test]
+fn web_mod_v_pastes_once() {
+    let ctx = egui::Context::default();
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counted = reads.clone();
+    let services = crate::Services {
+        page_clipboard: Some(crate::system_clipboard::SharedPageClipboard::default()),
+        read_clipboard: Some(Box::new(move || counted.set(counted.get() + 1))),
+        ..Default::default()
+    };
+    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), services);
+    let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+    mods_frame(&ctx, &mut a, ctrl, vec![key_event(Key::V, true, ctrl), egui::Event::Paste("ONCE only".into()), key_event(Key::V, false, ctrl)]);
+    let focus = a.session.sel.focus.clone();
+    assert_eq!(a.session.doc.para_at(&focus).map(|p| p.text.clone()).unwrap_or_default(), "ONCE only");
+    assert_eq!(reads.get(), 0, "the key read nothing");
+}
