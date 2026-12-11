@@ -328,6 +328,7 @@ impl WordApp {
         self.drain_inbox();
         self.settle_host_places();
         self.drain_pasted();
+        crate::system_clipboard::drain_read(self);
         self.watch_fonts(ctx);
         // A script, an agent or a later result may have made another document the active one.
         self.sync_document();

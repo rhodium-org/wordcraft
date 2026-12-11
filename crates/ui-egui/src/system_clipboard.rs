@@ -6,7 +6,7 @@
 //! finds nothing usable says what the clipboard holds instead of "empty". Everything read here
 //! comes from other programs: sizes are capped before it reaches the engine.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use wordcraft_engine::cmd::paste::{MAX_PASTE_BYTES, MAX_PICTURE_BYTES};
 
 use crate::{WordApp, paste_picture};
@@ -24,10 +24,26 @@ const MAX_NAME_CHARS: usize = 60;
 /// What a paste with no clipboard access says on the web, where WordCraft's own copy may be stale.
 pub const PRESS_TO_PASTE: &str = "Press Ctrl+V (⌘V) to paste from other programs: the browser lets a page read the clipboard only then.";
 
-/// The web page's view of the clipboard. A browser lets a page read the clipboard only inside a
-/// paste event (Ctrl+V, ⌘V), and eframe's paste event carries only the text. So the host keeps
-/// that event's HTML and RTF here for the paste that follows, and notes when the page loses focus,
-/// after which another program may have copied over WordCraft's own last copy.
+/// What a web Paste says when the browser refused to let the page read the clipboard.
+pub const READ_REFUSED: &str = "The browser did not let the page read the clipboard. Press Ctrl+V (⌘V), or allow clipboard access for this site.";
+
+/// What the browser's clipboard held when the page asked to read it (`navigator.clipboard.read()`).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ClipboardRead {
+    /// `text/plain`.
+    pub text: Option<String>,
+    /// `text/html`: another program's formatted copy.
+    pub html: Option<String>,
+    /// `image/png`: a picture, used when there is no text.
+    pub png: Option<Vec<u8>>,
+}
+
+/// The web page's view of the clipboard. A browser lets a page read the clipboard inside a paste
+/// event (Ctrl+V, ⌘V), where eframe's paste event carries only the text, or by asking for it
+/// (`navigator.clipboard.read()`), which it may refuse. So the host keeps a paste event's HTML and
+/// RTF here for the paste that follows; a Paste from the ribbon or a menu waits here for the
+/// clipboard the host reads; and the page losing focus is noted, after which another program may
+/// have copied over WordCraft's own last copy.
 #[derive(Debug, Default)]
 pub struct PageClipboard {
     /// The last paste event's text (lines separated by `\n`), HTML and RTF.
@@ -35,6 +51,10 @@ pub struct PageClipboard {
     /// WordCraft's own last copy is still what the clipboard holds: nothing has copied since, as
     /// the page has kept the focus. `false` before the first copy.
     own_copy_current: bool,
+    /// The Paste command waiting for the clipboard the host is reading.
+    waiting: Option<String>,
+    /// The host's answer to that read: what the clipboard holds, or why it couldn't be read.
+    answer: Option<Result<ClipboardRead, String>>,
 }
 
 /// Shared between the web host's event listeners and the app.
@@ -56,6 +76,14 @@ impl PageClipboard {
     /// WordCraft put its own copy on the clipboard.
     pub fn copied(&mut self) {
         self.own_copy_current = true;
+    }
+
+    /// The host read the clipboard for the waiting Paste (`Err`: the browser refused). An answer
+    /// nothing waits for is dropped.
+    pub fn read_done(&mut self, answer: Result<ClipboardRead, String>) {
+        if self.waiting.is_some() {
+            self.answer = Some(answer);
+        }
     }
 
     /// The held HTML and RTF, given out once and only for a paste of the same text.
@@ -90,8 +118,23 @@ pub(crate) fn fill(app: &mut WordApp, id: &str, params: &mut Value) -> Option<Re
                     }
                 }
             }
-            // The ribbon or a menu: the page can't read the clipboard, and WordCraft's own copy
-            // may have been replaced by another program's since.
+            // The ribbon or a menu: the host reads the clipboard, which the browser allows in the
+            // pass of the click or key that asked, and the paste runs when it answers
+            // ([`drain_read`]). One read at a time.
+            None if app.services.read_clipboard.is_some() => {
+                let started = page.waiting.is_none();
+                if started {
+                    page.waiting = Some(id.to_string());
+                    page.answer = None;
+                }
+                drop(page);
+                if started && let Some(read) = &app.services.read_clipboard {
+                    read();
+                }
+                return Some(Ok(json!({"pending": "clipboard"})));
+            }
+            // No way to read the clipboard, and WordCraft's own copy may have been replaced by
+            // another program's since.
             None if !page.own_copy_current => {
                 drop(page);
                 app.status(PRESS_TO_PASTE);
@@ -135,6 +178,60 @@ pub(crate) fn fill(app: &mut WordApp, id: &str, params: &mut Value) -> Option<Re
         }
     }
     None
+}
+
+/// Web: run the Paste that waited for the clipboard once the host has read it. Its text and HTML
+/// (Keep Text Only: its text) go to the command as a paste event's would; a picture alone is
+/// inserted. A refused read pastes WordCraft's own copy only while it is current, and otherwise
+/// says how to paste.
+pub(crate) fn drain_read(app: &mut WordApp) {
+    let Some(page) = app.services.page_clipboard.clone() else { return };
+    let (id, answer, own_current) = {
+        let mut page = page.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(answer) = page.answer.take() else { return };
+        let Some(id) = page.waiting.take() else { return };
+        (id, answer, page.own_copy_current)
+    };
+    let fits = |t: &String| !t.trim().is_empty() && t.len() <= MAX_PASTE_BYTES;
+    let params = match answer {
+        Ok(read) => match read.text.filter(|t| !t.is_empty() && t.len() <= MAX_PASTE_BYTES) {
+            Some(text) => {
+                let mut params = json!({"text": text});
+                if id != "edit.pasteText"
+                    && let Some(html) = read.html.filter(fits)
+                {
+                    params["html"] = Value::String(html);
+                }
+                params
+            }
+            None => {
+                let picture = read.png.map(|png| wordcraft_engine::cmd::insert::base64_encode(&png)).filter(|d| d.len() <= MAX_PICTURE_BYTES);
+                match picture {
+                    Some(data) if id != "edit.pasteText" => {
+                        if let Err(e) = app.insert_or_change_picture(json!({"data": data})) {
+                            app.status(e);
+                        }
+                        return;
+                    }
+                    _ => {
+                        app.status("the clipboard is empty");
+                        return;
+                    }
+                }
+            }
+        },
+        Err(e) => {
+            log::warn!("reading the clipboard: {e}");
+            if !own_current || app.session.clipboard_text.is_empty() {
+                app.status(READ_REFUSED);
+                return;
+            }
+            json!({"text": app.session.clipboard_text.clone()})
+        }
+    };
+    if let Err(e) = app.run(&id, params) {
+        app.status(e);
+    }
 }
 
 /// Put a copy on the system clipboard: its HTML and RTF beside the text (the formatting, #1523,
@@ -425,5 +522,96 @@ mod tests {
         a.run("edit.paste", json!({"text": "!"})).unwrap();
         assert_eq!(first_para(&a).chars().filter(|c| *c == '!').count(), 1);
         assert_eq!(first_para(&a).replace('!', ""), "minemine");
+    }
+
+    /// A web app whose host reads the clipboard: counts the reads it was asked for.
+    fn reading_app() -> (WordApp, SharedPageClipboard, std::rc::Rc<std::cell::Cell<usize>>) {
+        let page = SharedPageClipboard::default();
+        let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = reads.clone();
+        let services = Services {
+            page_clipboard: Some(page.clone()),
+            read_clipboard: Some(Box::new(move || counted.set(counted.get() + 1))),
+            ..Default::default()
+        };
+        (app(services), page, reads)
+    }
+
+    /// Web: the ribbon's Paste reads the clipboard, then pastes what it holds, formatting and all;
+    /// one read at a time; Keep Text Only takes only the text; a picture alone is inserted.
+    #[test]
+    fn a_web_ribbon_paste_reads_the_clipboard_then_pastes_it() {
+        let (mut a, page, reads) = reading_app();
+        assert_eq!(a.run("edit.paste", json!({})).unwrap(), json!({"pending": "clipboard"}));
+        assert_eq!(a.run("edit.paste", json!({})).unwrap(), json!({"pending": "clipboard"}));
+        assert_eq!(reads.get(), 1, "one read at a time");
+        assert_eq!(first_para(&a), "", "nothing pasted before the answer");
+        page.lock().unwrap().read_done(Ok(ClipboardRead {
+            text: Some("plain strong".into()),
+            html: Some("<p>plain <b>strong</b></p>".into()),
+            png: None,
+        }));
+        drain_read(&mut a);
+        assert_eq!(first_para(&a), "plain strong");
+        assert!(!bold_at(&a, 0) && bold_at(&a, 7));
+        drain_read(&mut a);
+        assert_eq!(first_para(&a), "plain strong", "an answer is used once");
+        a.run("edit.undo", json!({})).unwrap();
+        // Keep Text Only: the text alone.
+        a.run("edit.pasteText", json!({})).unwrap();
+        assert_eq!(reads.get(), 2);
+        page.lock().unwrap().read_done(Ok(ClipboardRead { text: Some("bold".into()), html: Some("<b>bold</b>".into()), png: None }));
+        drain_read(&mut a);
+        assert_eq!(first_para(&a), "bold");
+        assert!(!bold_at(&a, 0));
+        a.run("edit.undo", json!({})).unwrap();
+        // A picture with no text.
+        a.run("edit.paste", json!({})).unwrap();
+        let png = {
+            let mut out = Vec::new();
+            image::DynamicImage::new_rgba8(2, 2).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+            out
+        };
+        page.lock().unwrap().read_done(Ok(ClipboardRead { text: None, html: None, png: Some(png) }));
+        drain_read(&mut a);
+        assert_eq!(a.session.doc.media.len(), 1, "the picture is inserted");
+        // An answer nothing waits for is dropped.
+        page.lock().unwrap().read_done(Ok(ClipboardRead { text: Some("late".into()), ..Default::default() }));
+        drain_read(&mut a);
+        assert!(!first_para(&a).contains("late"));
+        // Ctrl+V needs no read.
+        a.run("edit.paste", json!({"text": "!"})).unwrap();
+        assert_eq!(reads.get(), 3);
+    }
+
+    /// Web: a refused read says how to paste and never pastes a stale copy of our own; while our
+    /// own copy is current, it is pasted.
+    #[test]
+    fn a_refused_clipboard_read_never_pastes_a_stale_copy() {
+        let (mut a, page, _) = reading_app();
+        a.run("text.insert", json!({"text": "mine"})).unwrap();
+        a.run("select.all", json!({})).unwrap();
+        let r = a.run("edit.copy", json!({})).unwrap();
+        put_result(&a, &egui::Context::default(), &r);
+        a.run("select.collapse", json!({})).unwrap();
+        page.lock().unwrap().left();
+        a.run("edit.paste", json!({})).unwrap();
+        page.lock().unwrap().read_done(Err("NotAllowedError".into()));
+        drain_read(&mut a);
+        assert_eq!(first_para(&a), "mine", "the stale copy is not pasted");
+        // Copied again, so current: a refused read pastes it.
+        a.run("select.all", json!({})).unwrap();
+        let r = a.run("edit.copy", json!({})).unwrap();
+        put_result(&a, &egui::Context::default(), &r);
+        a.run("select.collapse", json!({})).unwrap();
+        a.run("edit.paste", json!({})).unwrap();
+        page.lock().unwrap().read_done(Err("NotAllowedError".into()));
+        drain_read(&mut a);
+        assert_eq!(first_para(&a), "minemine");
+        // Nothing usable read: says so, pastes nothing.
+        a.run("edit.paste", json!({})).unwrap();
+        page.lock().unwrap().read_done(Ok(ClipboardRead::default()));
+        drain_read(&mut a);
+        assert_eq!(first_para(&a), "minemine");
     }
 }
