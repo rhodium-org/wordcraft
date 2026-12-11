@@ -209,6 +209,7 @@ impl WordApp {
             saves_in_flight: _,
             recovery_seen: _,
             no_document: _,
+            templates: _,
             windows: _,
             print_document: _,
             // Per document: the shown document's, swapped with `parked` on a document switch.

@@ -117,6 +117,18 @@ impl WordApp {
     /// Run a command for a script or an agent (control channel, MCP bridge): never asks first.
     /// UI-level commands (`ui.*`) are handled here, the rest by the engine.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        // The built-in template a new document starts from is kept with the document, for a host.
+        let template =
+            (id == "file.new").then(|| params.get("template").and_then(Value::as_str).filter(|t| *t != "blank").map(str::to_string)).flatten();
+        let r = self.execute_command(id, params);
+        if let (Ok(_), Some(template)) = (&r, template) {
+            self.templates.insert(self.session.document_id(), template);
+        }
+        r
+    }
+
+    /// [`WordApp::execute`], without the note of a new document's template.
+    fn execute_command(&mut self, id: &str, params: Value) -> Result<Value, String> {
         self.clear_command_targets(id);
         if let Some(error) = self.document_required_error(id) {
             return Err(error);

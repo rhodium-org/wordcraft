@@ -88,6 +88,7 @@ impl WordApp {
             open: self.has_document(),
             dirty: self.session.dirty || panes::has_comment_drafts(self) || self.save_unconfirmed(),
             documents: self.session.documents().iter().map(|d| d.id).filter(|id| Some(*id) != self.no_document).collect(),
+            template: self.templates.get(&self.session.document_id()).cloned(),
         });
     }
 

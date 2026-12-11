@@ -127,6 +127,9 @@ impl Ext {
         if let Some(name) = &shown.name {
             fields.push(("name", name.as_str().into()));
         }
+        if let Some(template) = &shown.template {
+            fields.push(("template", template.as_str().into()));
+        }
         self.post("document", &fields, None)
     }
 

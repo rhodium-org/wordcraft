@@ -146,6 +146,7 @@ impl WordApp {
             font_generation: wordcraft_fonts::FontDb::global().generation(),
             recovery_seen: false,
             no_document: None,
+            templates: Default::default(),
             comment_drafts: Default::default(),
             parked: Default::default(),
             windows: windows::Windows::new(shown_document),
