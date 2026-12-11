@@ -526,6 +526,146 @@ fn an_architecture_diagram_is_laid_out_by_its_links_with_groups_around_their_ser
     well_placed(&items(ARCH));
 }
 
+/// Accounts in a cloud, each with a network in it, as an AI member wrote them (11 December 2026).
+const ACCOUNTS: &str = "architecture
+  group aws(cloud)[AWS]
+  group common(cloud)[Common] in aws
+  service msk(server)[AWS MSK] in common
+  group ingress(cloud)[Ingress account] in aws
+  service gateway(internet)[Traffic Gateway] in ingress
+  group prod(cloud)[Prod account] in aws
+  group prodvpc(cloud)[Prod VPC] in prod
+  service prodalb(internet)[ALB] in prodvpc
+  service prodrds(database)[RDS Postgres] in prodvpc
+  group dev(cloud)[Dev account] in aws
+  group devvpc(cloud)[Dev VPC] in dev
+  service devalb(internet)[ALB] in devvpc
+  service devrds(database)[RDS Postgres] in devvpc
+  group stg(cloud)[Stg account] in aws
+  group stgvpc(cloud)[Stg VPC] in stg
+  service stgalb(internet)[ALB] in stgvpc
+  service stgrds(database)[RDS Postgres] in stgvpc
+  gateway:B --> T:prodalb
+  gateway:B --> T:devalb
+  gateway:B --> T:stgalb
+  prodalb:R --> L:prodrds
+  devalb:R --> L:devrds
+  stgalb:R --> L:stgrds";
+
+/// Groups nested in groups: each box holds its own members and its title, and two boxes are one
+/// inside the other or apart, never across each other; a link that fans out to three groups
+/// reaches each without running through another's service.
+#[test]
+fn nested_architecture_groups_are_boxes_inside_or_apart() {
+    let d = items(ACCOUNTS);
+    well_placed(&d);
+    assert!(d.error.is_none());
+    let boxes: Vec<[f32; 4]> = d
+        .items
+        .iter()
+        .filter_map(|i| if let GraphicItem::Shape { rect, fill: Some(crate::props::Rgb(0xFB, 0xFC, 0xFE)), .. } = i { Some(*rect) } else { None })
+        // The boxes, not the patches under their titles.
+        .filter(|r| r[3] > 40.0)
+        .collect();
+    assert_eq!(boxes.len(), 9, "a box for each group");
+    let inside = |a: &[f32; 4], b: &[f32; 4]| {
+        a[0] >= b[0] - 0.01 && a[1] >= b[1] - 0.01 && a[0] + a[2] <= b[0] + b[2] + 0.01 && a[1] + a[3] <= b[1] + b[3] + 0.01
+    };
+    let apart = |a: &[f32; 4], b: &[f32; 4]| a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1];
+    for (k, a) in boxes.iter().enumerate() {
+        for b in boxes.iter().skip(k + 1) {
+            assert!(inside(a, b) || inside(b, a) || apart(a, b), "{a:?} runs across {b:?}");
+        }
+    }
+    let texts: Vec<(&str, [f32; 4])> =
+        d.items.iter().filter_map(|i| if let GraphicItem::Text { text, rect, .. } = i { Some((text.as_str(), *rect)) } else { None }).collect();
+    // Every title is in the picture once for each thing it names, and no title is under a box's edge.
+    for (title, count) in [
+        ("AWS", 1),
+        ("Common", 1),
+        ("Ingress account", 1),
+        ("Prod account", 1),
+        ("Prod VPC", 1),
+        ("Dev account", 1),
+        ("Stg VPC", 1),
+        ("ALB", 3),
+        ("RDS Postgres", 3),
+    ] {
+        assert_eq!(texts.iter().filter(|(t, _)| *t == title).count(), count, "{title}");
+    }
+    for (title, r) in &texts {
+        for b in &boxes {
+            assert!(inside(r, b) || apart(r, b), "{title} at {r:?} is across the edge of {b:?}");
+        }
+    }
+    // The three accounts are side by side under the ingress account, not one under another.
+    let at = |t: &str| texts.iter().find(|(x, _)| *x == t).map(|(_, r)| *r).unwrap_or_else(|| panic!("no {t}"));
+    let (prod, dev, stg, ingress) = (at("Prod account"), at("Dev account"), at("Stg account"), at("Ingress account"));
+    assert!((prod[1] - dev[1]).abs() < 0.01 && (dev[1] - stg[1]).abs() < 0.01, "the accounts are level");
+    assert!(prod[0] < dev[0] && dev[0] < stg[0], "in the order written");
+    assert!(prod[1] > ingress[1], "below the ingress account");
+    // The same source with its first line as Mermaid writes it draws the same.
+    assert_eq!(items(&ACCOUNTS.replacen("architecture", "architecture-beta", 1)).items, d.items);
+    if let Ok(path) = std::env::var("WORDCRAFT_DIAGRAM_SVG") {
+        let rgb = |c: &Option<crate::props::Rgb>| c.map_or("none".to_string(), |c| format!("rgb({},{},{})", c.0, c.1, c.2));
+        let mut svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='{}' height='{}' style='background:white'>", d.w * 2.0, d.h * 2.0);
+        svg.push_str("<g transform='scale(2)'>");
+        for it in &d.items {
+            match it {
+                GraphicItem::Shape { rect, fill, stroke, stroke_width, kind } => {
+                    if matches!(kind, crate::para::ShapeKind::Ellipse) {
+                        svg.push_str(&format!(
+                            "<ellipse cx='{}' cy='{}' rx='{}' ry='{}' fill='{}' stroke='{}' stroke-width='{}'/>",
+                            rect[0] + rect[2] / 2.0,
+                            rect[1] + rect[3] / 2.0,
+                            rect[2] / 2.0,
+                            rect[3] / 2.0,
+                            rgb(fill),
+                            rgb(stroke),
+                            stroke_width
+                        ));
+                    } else {
+                        svg.push_str(&format!(
+                            "<rect x='{}' y='{}' width='{}' height='{}' fill='{}' stroke='{}' stroke-width='{}'/>",
+                            rect[0],
+                            rect[1],
+                            rect[2],
+                            rect[3],
+                            rgb(fill),
+                            rgb(stroke),
+                            stroke_width
+                        ));
+                    }
+                }
+                GraphicItem::Path { segs, fill, stroke, stroke_width } => {
+                    let dd: String = segs
+                        .iter()
+                        .map(|s| match s {
+                            crate::graphic::PathSeg::Move(x, y) => format!("M{x} {y}"),
+                            crate::graphic::PathSeg::Line(x, y) => format!("L{x} {y}"),
+                            crate::graphic::PathSeg::Cubic(a, b, c, e, f, g) => format!("C{a} {b} {c} {e} {f} {g}"),
+                            crate::graphic::PathSeg::Close => "Z".to_string(),
+                        })
+                        .collect();
+                    svg.push_str(&format!("<path d='{dd}' fill='{}' stroke='{}' stroke-width='{}'/>", rgb(fill), rgb(stroke), stroke_width));
+                }
+                GraphicItem::Text { rect, text, size, bold, align, .. } => {
+                    let (x, anchor) =
+                        if matches!(align, crate::graphic::TextAlign::Left) { (rect[0], "start") } else { (rect[0] + rect[2] / 2.0, "middle") };
+                    svg.push_str(&format!(
+                        "<text x='{x}' y='{}' font-size='{size}' font-family='sans-serif' text-anchor='{anchor}' font-weight='{}'>{text}</text>",
+                        rect[1] + rect[3] / 2.0 + size * 0.35,
+                        if *bold { "bold" } else { "normal" }
+                    ));
+                }
+                GraphicItem::Image { .. } => {}
+            }
+        }
+        svg.push_str("</g></svg>");
+        std::fs::write(path, svg).unwrap();
+    }
+}
+
 #[test]
 fn hostile_architecture_sources_stay_bounded() {
     let mut src = String::from("architecture-beta\n");
