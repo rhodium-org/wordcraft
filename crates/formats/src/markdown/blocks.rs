@@ -141,7 +141,29 @@ fn take_definitions(lines: &mut Vec<String>) -> Refs {
 /// Parse Markdown text into the flow model.
 pub fn parse(text: &str) -> model::Flow {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let mut lines: Vec<String> = text.split('\n').map(|l| expand_tabs(l.trim_end_matches('\r'))).collect();
+    // Tabs inside a fenced code block are the code's own and stay (a tab-indented line of a
+    // code block comes back as typed); elsewhere leading tabs are indentation.
+    let mut open: Option<(char, usize)> = None;
+    let mut lines: Vec<String> = text
+        .split('\n')
+        .map(|l| {
+            let l = l.trim_end_matches('\r');
+            let t = l.trim_start_matches(' ');
+            let marker = (indent(l) < 4).then(|| fence(t)).flatten();
+            match (open, marker) {
+                (None, Some(m)) => {
+                    open = Some(m);
+                    expand_tabs(l)
+                }
+                (Some((c, n)), Some((mc, mn))) if mc == c && mn >= n && t.trim_start_matches(c).trim().is_empty() => {
+                    open = None;
+                    expand_tabs(l)
+                }
+                (Some(_), _) => l.to_string(),
+                (None, None) => expand_tabs(l),
+            }
+        })
+        .collect();
     let refs = take_definitions(&mut lines);
     let budget = std::cell::Cell::new(super::MAX_TABLE_CELLS);
     let mut blocks = parse_blocks(&lines, 0, 0, &refs, &budget);
@@ -405,8 +427,9 @@ fn join_lines(lines: &[String]) -> String {
     s
 }
 
-fn code_para(line: &str) -> FBlock {
+fn code_para(line: &str, lang: Option<&str>) -> FBlock {
     let mut p = Para::new(Kind::Code);
+    p.code_lang = lang.map(str::to_string);
     p.push_text(line, &Fmt::default());
     FBlock::Para(p)
 }
@@ -464,6 +487,8 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
         }
         if let Some((fc, fl)) = fence(t) {
             flush_para(&mut para, &mut out, depth, refs);
+            // The info string's first word names the language (```rust).
+            let lang = t.get(fl..).and_then(|info| info.split_whitespace().next()).and_then(wordcraft_doc::code::language_or_none);
             i += 1;
             while let Some(l) = lines.get(i) {
                 i += 1;
@@ -471,7 +496,7 @@ fn parse_blocks(lines: &[String], depth: usize, level: u8, refs: &Refs, budget: 
                 if indent(l) < 4 && fence(lt).is_some_and(|(c, n)| c == fc && n >= fl) && lt.trim_start_matches(fc).trim().is_empty() {
                     break;
                 }
-                out.push(code_para(strip_indent(l, ind)));
+                out.push(code_para(strip_indent(l, ind), lang.as_deref()));
             }
             continue;
         }
@@ -565,7 +590,7 @@ fn parse_indented_code(lines: &[String], i: &mut usize, out: &mut Vec<FBlock>) {
     while code.last().is_some_and(|line| line.is_empty()) {
         code.pop();
     }
-    out.extend(code.into_iter().map(code_para));
+    out.extend(code.iter().map(|l| code_para(l, None)));
 }
 
 fn parse_quote(lines: &[String], i: &mut usize, depth: usize, level: u8, refs: &Refs, budget: &std::cell::Cell<usize>, out: &mut Vec<FBlock>) {

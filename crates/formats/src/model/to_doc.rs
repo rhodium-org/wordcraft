@@ -5,8 +5,8 @@ use super::types::{
 };
 use super::{
     AbstractNum, Arc, Block, Blocks, Border, BorderStyle, Borders, CellProps, CharProps, Document, InlineObject, Level, ListKind, Num, NumRef, OBJ,
-    ParaProps, Paragraph, PropChange, Revision, RevisionKind, Rgb, RowProps, Run, Style, StyleKind, Table, TextColor, Underline, VMerge, VertAlign,
-    levels_for, para_block,
+    ParaProps, Paragraph, PropChange, Revision, RevisionKind, Rgb, RowProps, Run, Table, TextColor, Underline, VMerge, VertAlign, levels_for,
+    para_block,
 };
 use wordcraft_doc::para::{GroupChild, MAX_GROUP_CHILDREN};
 
@@ -98,19 +98,6 @@ impl WithExtra for CharProps {
     }
 }
 
-fn code_style() -> Style {
-    Style {
-        id: CODE_STYLE.into(),
-        name: CODE_STYLE.into(),
-        kind: StyleKind::Paragraph,
-        based_on: Some("Normal".into()),
-        para: ParaProps { space_after: Some(0.0), space_before: Some(0.0), line_spacing: Some(Default::default()), ..Default::default() },
-        chr: CharProps { font: Some(MONO_FONT.into()), size: Some(10.0), ..Default::default() },
-        quick: false,
-        ..Default::default()
-    }
-}
-
 fn rule_borders() -> Borders {
     Borders { bottom: Some(Border { style: BorderStyle::Single, width: 0.75, color: Some(Rgb(0xA0, 0xA0, 0xA0)), space: 1.0 }), ..Default::default() }
 }
@@ -147,6 +134,9 @@ fn para_props(p: &Para, list_num: Option<u32>) -> ParaProps {
         },
         ..Default::default()
     };
+    if p.kind == Kind::Code {
+        out.code_language = p.code_lang.as_deref().and_then(wordcraft_doc::code::language_or_none);
+    }
     if p.kind == Kind::Rule {
         out.borders = Some(rule_borders());
     } else if p.borders.is_some() {
@@ -973,7 +963,7 @@ pub fn to_doc_in(flow: &Flow, section: wordcraft_doc::SectionProps) -> Document 
     doc.numbering = Default::default();
     let uses_code = uses_kind(&flow.blocks, Kind::Code, 0);
     if uses_code {
-        Arc::make_mut(&mut doc.styles).upsert(code_style());
+        wordcraft_doc::code::ensure_code_style(&mut doc.styles);
     }
     let mut b = Builder::new(&mut doc, &flow.blocks);
     let body = b.blocks(&flow.blocks, 0);

@@ -62,7 +62,8 @@ pub(super) fn typing_options(s: &mut Session, text: &str) {
 /// AutoFormat run as a separate undo step when they rewrite the paragraph.
 pub(super) fn insert(s: &mut Session, v: &Value) -> CmdResult {
     let text = p::req_str(v, "text")?;
-    let raw = p::bool(v, "raw").unwrap_or(false);
+    // Code is typed as it is: no smart quotes, AutoCorrect or AutoFormat in a code block.
+    let raw = p::bool(v, "raw").unwrap_or(false) || crate::cmd::code::in_code(s);
     if p::bool(v, "paragraphs").unwrap_or(false) {
         return insert_paragraphs(s, text);
     }

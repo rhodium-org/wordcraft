@@ -356,8 +356,9 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
             }
             FBlock::Para(p) if p.kind == Kind::Code && p.list.is_none() => {
                 let mut lines = Vec::new();
+                // One fence per language: a line in another language starts a block of its own.
                 while let Some(FBlock::Para(q)) = blocks.get(i) {
-                    if q.kind != Kind::Code || q.list.is_some() {
+                    if q.kind != Kind::Code || q.list.is_some() || (!lines.is_empty() && q.code_lang != p.code_lang) {
                         break;
                     }
                     lines.push(q.text());
@@ -367,7 +368,7 @@ pub(super) fn write_blocks(blocks: &[FBlock], out: &mut Vec<String>) {
                 // The fence must be longer than the longest run in the content, or a content
                 // line is read back as the closing fence (the `.min(64)` cap did exactly that).
                 let fence = "`".repeat(3.max(longest + 1));
-                out.push(fence.clone());
+                out.push(format!("{fence}{}", p.code_lang.as_deref().unwrap_or("")));
                 out.extend(lines);
                 out.push(fence);
                 out.push(String::new());

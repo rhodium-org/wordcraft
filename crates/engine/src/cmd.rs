@@ -5,6 +5,7 @@ pub mod canvas;
 pub mod caret;
 pub mod chart;
 pub mod citations;
+pub mod code;
 pub mod collab;
 pub mod column;
 pub mod connectors;
@@ -99,6 +100,7 @@ pub fn registry() -> Registry {
     v.extend(shape_fill::specs());
     v.extend(smart_art::specs());
     v.extend(diagram::specs());
+    v.extend(code::specs());
     v.extend(chart::specs());
     v.extend(draw::specs());
     v.extend(canvas::specs());
@@ -491,6 +493,10 @@ fn split_para_as(s: &mut Session, at: &Pos, enter: bool) -> Result<Pos, CmdError
         ),
         None => return Err(CmdError::Failed("no paragraph at caret".into())),
     };
+    // Enter on the empty last line of a code block leaves the block.
+    if enter && code::leave_block(s, at)? {
+        return Ok(at.clone());
+    }
     if let Some(n) = empty_list {
         // Enter on an empty list item: a nested item moves up a level, a top-level one ends
         // the list (Word behaviour).

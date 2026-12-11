@@ -21,6 +21,10 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor) -> Result<Vec<(String,
     } else {
         doc
     };
+    // A code line's language is kept as a style of its own per language (`Code (rust)`, based on
+    // `Code`): Word keeps a document's styles, names and all, when it saves the file again.
+    let mut tagged = doc.clone();
+    let doc = if wordcraft_doc::code::to_language_styles(&mut tagged) { &tagged } else { doc };
     let mut wr = Writer {
         eq_number: 0,
         doc,

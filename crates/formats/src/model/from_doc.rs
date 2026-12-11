@@ -477,6 +477,11 @@ fn shown_text(o: &InlineObject) -> &str {
     }
 }
 
+/// A code line's language, as far as the flow is concerned (none outside a code block).
+fn code_lang(kind: Kind, props: &wordcraft_doc::props::ParaProps) -> Option<String> {
+    if kind == Kind::Code { props.code_language.as_deref().and_then(wordcraft_doc::code::language_or_none) } else { None }
+}
+
 pub fn flow_paras(doc: &Document, p: &Paragraph) -> Vec<Para> {
     flow_paras_in(doc, p, FlowOpts::default())
 }
@@ -508,6 +513,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
         wrap: None,
         index: None,
         group: None,
+        code_lang: code_lang(kind, &p.props),
     };
     if opts.paras {
         out.extra = para_extra(doc, &p.props);
@@ -551,6 +557,7 @@ fn flow_paras_in(doc: &Document, p: &Paragraph, opts: FlowOpts) -> Vec<Para> {
                         wrap: None,
                         index: None,
                         group: None,
+                        code_lang: out.code_lang.clone(),
                     };
                     let prev = std::mem::replace(&mut out, next);
                     if prev.inlines.is_empty() {

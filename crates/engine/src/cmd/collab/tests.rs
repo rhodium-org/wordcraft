@@ -1109,3 +1109,33 @@ fn the_own_caret_said_at_once_is_found_by_the_others() {
     );
     assert_eq!(placed(&b), [("a".to_string(), Pos::body(2, 0))], "the new paragraph, once sent");
 }
+
+/// A code block reaches the other person line by line: each line a block of its own with the
+/// block's language and its leading tab, the Code style with them; and a line two people change
+/// at once is that line only.
+#[test]
+fn a_code_block_goes_across_a_line_per_block_with_its_language() {
+    let (mut a, mut b) = pair(&["intro"]);
+    run(&mut a, "insert.codeBlock", json!({"language": "rust", "text": "fn main() {\n\tlet n = 42;\n}"}));
+    let out = run(&mut a, "collab.pull", json!({}));
+    let ops = out["ops"].as_array().unwrap();
+    let lines: Vec<&Value> = ops.iter().filter_map(|o| o["block"].get("Para").or(Some(&o["block"]))).filter(|b| b["text"].is_string()).collect();
+    let code: Vec<(&str, &str)> = lines
+        .iter()
+        .filter(|b| b["props"]["codeLanguage"].is_string())
+        .map(|b| (b["text"].as_str().unwrap(), b["props"]["codeLanguage"].as_str().unwrap()))
+        .collect();
+    assert_eq!(code, [("fn main() {", "rust"), ("\tlet n = 42;", "rust"), ("}", "rust")], "{ops:?}");
+    run(&mut b, "collab.apply", json!({"ops": out["ops"], "order": out["order"], "doc": out["doc"]}));
+    assert_eq!(a.doc.body, b.doc.body);
+    assert!(b.doc.styles.get(wordcraft_doc::code::CODE_STYLE).is_some(), "the Code style came too");
+    // Both change a different line: each change stays on its own line.
+    caret(&mut a, 1, 0);
+    run(&mut a, "text.insert", json!({"text": "pub "}));
+    caret(&mut b, 3, 0);
+    run(&mut b, "text.insert", json!({"text": "  "}));
+    ship(&mut a, &mut b);
+    ship(&mut b, &mut a);
+    assert_eq!(texts(&a), ["intro", "pub fn main() {", "\tlet n = 42;", "  }"]);
+    assert_eq!(texts(&a), texts(&b));
+}
