@@ -606,7 +606,12 @@ fn nested_architecture_groups_are_boxes_inside_or_apart() {
     assert!(prod[1] > ingress[1], "below the ingress account");
     // The same source with its first line as Mermaid writes it draws the same.
     assert_eq!(items(&ACCOUNTS.replacen("architecture", "architecture-beta", 1)).items, d.items);
-    if let Ok(path) = std::env::var("WORDCRAFT_DIAGRAM_SVG") {
+    dump_svg(&d, "WORDCRAFT_DIAGRAM_SVG");
+}
+
+/// Writes the drawing as an SVG where the named environment variable gives a path, to look at.
+fn dump_svg(d: &DiagramDrawing, var: &str) {
+    if let Ok(path) = std::env::var(var) {
         let rgb = |c: &Option<crate::props::Rgb>| c.map_or("none".to_string(), |c| format!("rgb({},{},{})", c.0, c.1, c.2));
         let mut svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='{}' height='{}' style='background:white'>", d.w * 2.0, d.h * 2.0);
         svg.push_str("<g transform='scale(2)'>");
@@ -664,6 +669,88 @@ fn nested_architecture_groups_are_boxes_inside_or_apart() {
         svg.push_str("</g></svg>");
         std::fs::write(path, svg).unwrap();
     }
+}
+
+const VPCS: &str = "architecture-beta
+  group aws(cloud)[AWS]
+  group ingress(cloud)[Ingress account] in aws
+  service gateway(internet)[Traffic Gateway] in ingress
+  group prod(cloud)[Prod account] in aws
+  group prodvpc(cloud)[Prod VPC] in prod
+  service prodalb(internet)[ALB] in prodvpc
+  service prodpods(server)[Service Pods 1 to n] in prodvpc
+  service prodmsk(server)[AWS MSK] in prodvpc
+  service prodrds(database)[RDS Postgres] in prodvpc
+  group dev(cloud)[Dev account] in aws
+  group devvpc(cloud)[Dev VPC] in dev
+  service devalb(internet)[ALB] in devvpc
+  service devpods(server)[Service Pods 1 to n] in devvpc
+  service devmsk(server)[AWS MSK] in devvpc
+  service devrds(database)[RDS Postgres] in devvpc
+  group stg(cloud)[Stg account] in aws
+  group stgvpc(cloud)[Stg VPC] in stg
+  service stgalb(internet)[ALB] in stgvpc
+  service stgpods(server)[Service Pods 1 to n] in stgvpc
+  service stgmsk(server)[AWS MSK] in stgvpc
+  service stgrds(database)[RDS Postgres] in stgvpc
+  gateway:L --> R:prodalb
+  gateway:R --> L:devalb
+  gateway:B --> T:stgalb
+  prodalb:R --> L:prodpods
+  prodpods:R --> L:prodmsk
+  prodpods:B --> T:prodrds
+  devalb:R --> L:devpods
+  devpods:R --> L:devmsk
+  devpods:B --> T:devrds
+  stgalb:R --> L:stgpods
+  stgpods:R --> L:stgmsk
+  stgpods:B --> T:stgrds";
+
+/// A link written to enter a service by a side that other services stand in front of goes round
+/// them and enters by a side that is clear: no link's line runs through a service's icon.
+#[test]
+fn an_architecture_link_goes_round_the_services_in_its_way() {
+    let d = items(VPCS);
+    well_placed(&d);
+    assert!(d.error.is_none());
+    dump_svg(&d, "WORDCRAFT_DIAGRAM_SVG_VPCS");
+    // Each service's icon is the 48-point square over its title.
+    let icons: Vec<[f32; 4]> = d
+        .items
+        .iter()
+        .filter_map(|i| if let GraphicItem::Text { text, rect, .. } = i { Some((text.as_str(), *rect)) } else { None })
+        .filter(|(t, _)| ["ALB", "Service Pods 1 to n", "AWS MSK", "RDS Postgres", "Traffic Gateway"].contains(t))
+        .map(|(_, r)| [r[0] + r[2] / 2.0 - 24.0, r[1] - 4.0 - 48.0, 48.0, 48.0])
+        .collect();
+    assert_eq!(icons.len(), 13);
+    let mut lines = 0;
+    for it in &d.items {
+        let GraphicItem::Path { segs, fill: None, stroke: Some(crate::props::Rgb(0x4B, 0x55, 0x63)), .. } = it else { continue };
+        let pts: Vec<(f32, f32)> = segs
+            .iter()
+            .filter_map(|s| match s {
+                crate::graphic::PathSeg::Move(x, y) | crate::graphic::PathSeg::Line(x, y) => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        // A link's line: longer than an icon's strokes.
+        if pts.windows(2).all(|w| (w[0].0 - w[1].0).abs() + (w[0].1 - w[1].1).abs() < 30.0) {
+            continue;
+        }
+        lines += 1;
+        for w in pts.windows(2) {
+            let (x0, x1, y0, y1) = (w[0].0.min(w[1].0), w[0].0.max(w[1].0), w[0].1.min(w[1].1), w[0].1.max(w[1].1));
+            for r in &icons {
+                assert!(
+                    !(x1 > r[0] + 3.0 && x0 < r[0] + r[2] - 3.0 && y1 > r[1] + 3.0 && y0 < r[1] + r[3] - 3.0),
+                    "a link from {:?} to {:?} runs through the service at {r:?}",
+                    w[0],
+                    w[1]
+                );
+            }
+        }
+    }
+    assert!(lines >= 3, "the links from the gateway are in the picture");
 }
 
 #[test]
