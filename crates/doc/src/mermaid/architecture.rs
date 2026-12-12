@@ -565,24 +565,50 @@ pub(super) fn draw(a: &Architecture, lookup: IconLookup) -> DiagramDrawing {
             Side::Bottom => (cx, (title[1] + title[3]).max(icon[1] + icon[3])),
         }
     };
-    for (n, l) in a.links.iter().enumerate() {
-        let (p0, p3) = (side_point(l.from, l.from_side), side_point(l.to, l.to_side));
-        let (s0, s3) = (l.from_side.step(), l.to_side.step());
+    // A link's line for the sides it leaves and enters by, and the long run its label sits on.
+    let route = |n: usize, l: &Link, from_side: Side, to_side: Side| -> (Vec<(f32, f32)>, (f32, f32), (f32, f32)) {
+        let (p0, p3) = (side_point(l.from, from_side), side_point(l.to, to_side));
+        let (s0, s3) = (from_side.step(), to_side.step());
         let p1 = (p0.0 + s0.0 as f32 * STUB, p0.1 + s0.1 as f32 * STUB);
         let p2 = (p3.0 + s3.0 as f32 * STUB, p3.1 + s3.1 as f32 * STUB);
-        // Where the label sits: the middle of the link's long run.
-        let (mut run0, mut run1) = (p1, p2);
-        let mut pts = match channels.get(&n) {
+        match channels.get(&n) {
             // To or from a group: straight out to the gutter, along it, then in to the other end.
             Some(&at) => {
-                (run0, run1) = if s0.0 == 0 { ((p0.0, at), (p2.0, at)) } else { ((at, p0.1), (at, p2.1)) };
-                vec![p0, run0, run1, p2, p3]
+                let (run0, run1) = if s0.0 == 0 { ((p0.0, at), (p2.0, at)) } else { ((at, p0.1), (at, p2.1)) };
+                (vec![p0, run0, run1, p2, p3], run0, run1)
             }
             None => {
                 let corner = if s0.0 != 0 { (p2.0, p1.1) } else { (p1.0, p2.1) };
-                vec![p0, p1, corner, p2, p3]
+                (vec![p0, p1, corner, p2, p3], p1, p2)
             }
-        };
+        }
+    };
+    // True where the line runs through a service that is not one of the link's ends.
+    let blocked = |l: &Link, pts: &[(f32, f32)]| -> bool {
+        pts.windows(2).any(|w| {
+            let [(ax, ay), (bx, by)] = [w.first().copied().unwrap_or_default(), w.get(1).copied().unwrap_or_default()];
+            let (x0, x1, y0, y1) = (ax.min(bx), ax.max(bx), ay.min(by), ay.max(by));
+            boxes.iter().enumerate().any(|(k, (icon, title))| {
+                k != l.from
+                    && k != l.to
+                    && [icon, title]
+                        .iter()
+                        .any(|r| r[2] > 0.0 && r[3] > 0.0 && x1 > r[0] + 1.0 && x0 < r[0] + r[2] - 1.0 && y1 > r[1] + 1.0 && y0 < r[1] + r[3] - 1.0)
+            })
+        })
+    };
+    const SIDES: [Side; 4] = [Side::Top, Side::Bottom, Side::Left, Side::Right];
+    for (n, l) in a.links.iter().enumerate() {
+        // By the sides written, where that line is clear; else by another side of the end it
+        // enters, then of the end it leaves (a link that turns in a gutter keeps the side it
+        // leaves by, which is where its gutter is), so no link runs through a service.
+        let mut tries = vec![(l.from_side, l.to_side)];
+        tries.extend(SIDES.iter().filter(|s| **s != l.to_side).map(|s| (l.from_side, *s)));
+        if !channels.contains_key(&n) {
+            tries.extend(SIDES.iter().filter(|s| **s != l.from_side).flat_map(|f| SIDES.iter().map(move |t| (*f, *t))));
+        }
+        let written = route(n, l, l.from_side, l.to_side);
+        let (mut pts, run0, run1) = tries.into_iter().map(|(f, t)| route(n, l, f, t)).find(|(pts, ..)| !blocked(l, pts)).unwrap_or(written);
         pts.dedup_by(|b, a| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01);
         draw_link(&mut items, &pts, Stroke::Solid, if l.head { Head::Arrow } else { Head::None }, if l.tail { Head::Arrow } else { Head::None });
         if !l.label.is_empty() {
