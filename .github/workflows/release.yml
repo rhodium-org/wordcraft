@@ -27,7 +27,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: storytold/craft-common-actions/.github/workflows/refresh-contributors.yml@main
+    uses: storytold/craft-common-actions/.github/workflows/refresh-contributors.yml@95c0b225c398cd61b98fe9ca281b6b27ca8ae783 # main
   release:
     needs: credits
     # Only this job publishes the GitHub release, so only it gets write access.
@@ -35,7 +35,7 @@ jobs:
       contents: write
       packages: write
     # Intentionally tracked at @main (not SHA-pinned) so org-wide CI improvements, security fixes, and build optimizations propagate without PR churn across all craftapp repos.
-    uses: storytold/craft-common-actions/.github/workflows/release.yml@main
+    uses: storytold/craft-common-actions/.github/workflows/release.yml@95c0b225c398cd61b98fe9ca281b6b27ca8ae783 # main
     with:
       dry-run: ${{ github.event_name == 'schedule' }}
       app-name: wordcraft

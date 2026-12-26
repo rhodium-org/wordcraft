@@ -17,7 +17,7 @@ concurrency:
 jobs:
   sonarcloud:
     # Tracked at @main so org-wide CI improvements propagate without PR churn.
-    uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@main
+    uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@95c0b225c398cd61b98fe9ca281b6b27ca8ae783 # main
     with:
       # Same craft-fonts commit as ci.yml: the UI glyph tests need its CJK and Arabic fonts.
       fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83

@@ -23,6 +23,6 @@ concurrency:
 
 jobs:
   house-rules:
-    uses: storytold/craft-common-actions/.github/workflows/house-rules.yml@main
+    uses: storytold/craft-common-actions/.github/workflows/house-rules.yml@95c0b225c398cd61b98fe9ca281b6b27ca8ae783 # main
     with:
       rust: true
