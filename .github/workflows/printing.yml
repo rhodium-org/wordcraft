@@ -36,7 +36,7 @@ jobs:
   native:
     name: Print
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@8c2a171ef21d4c5a75e8704ecff97a35e341963e # main
     with:
       os: '["windows-latest","macos-latest"]'
       timeout-minutes: 90
